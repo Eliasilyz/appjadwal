@@ -1,0 +1,736 @@
+pub mod db;
+pub mod error;
+pub mod export;
+pub mod models;
+pub mod schedule_engine;
+pub mod stats_engine;
+pub mod streak_engine;
+pub mod templates;
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
+use jiff::Span;
+use uuid::Uuid;
+
+use crate::db::{Database, CURRENT_SCHEMA_VERSION};
+use crate::error::{CoreError, CoreResult};
+use crate::models::{
+    AppSettings, BackupBundle, ConflictWarning, HeatmapDay, LogEntry, Occurrence, OccurrenceStatus,
+    Schedule, ScheduleException, SchedulePreview, ScheduleStatus, StatsSummary, StreakInfo,
+    TemplateInfo, TodayItem, UpcomingAlarm,
+};
+use crate::schedule_engine::{
+    detect_conflicts, format_rule_summary, generate_occurrences_in_range, parse_date,
+    parse_timestamp, preview_schedule, resolve_timezone, validate_rule,
+};
+
+uniffi::setup_scaffolding!();
+
+/// Simple version check exported for Phase 0 bridge smoke tests.
+#[uniffi::export]
+pub fn core_version() -> String {
+    env!("CARGO_PKG_VERSION").to_string()
+}
+
+/// Returns a deterministic English greeting confirming the Rust core bridge is active.
+#[uniffi::export]
+pub fn health_check() -> String {
+    format!("Cadence core v{} ready (offline-first)", core_version())
+}
+
+/// Preview any schedule rule without saving it to the database.
+#[uniffi::export]
+pub fn preview_schedule_rule(
+    schedule: Schedule,
+    from_utc: String,
+    count: u32,
+    fallback_tz: String,
+) -> CoreResult<SchedulePreview> {
+    let settings = AppSettings::default();
+    preview_schedule(
+        &schedule,
+        &from_utc,
+        count.clamp(1, 20) as usize,
+        settings.week_start,
+        settings.day_start_hour,
+        &fallback_tz,
+    )
+}
+
+#[derive(uniffi::Object)]
+pub struct CadenceCore {
+    db: Mutex<Database>,
+}
+
+#[uniffi::export]
+impl CadenceCore {
+    #[uniffi::constructor]
+    pub fn open(db_path: String) -> CoreResult<Arc<Self>> {
+        let db = Database::open_file(&db_path)?;
+        Ok(Arc::new(Self { db: Mutex::new(db) }))
+    }
+
+    #[uniffi::constructor]
+    pub fn open_in_memory() -> CoreResult<Arc<Self>> {
+        let db = Database::open_in_memory()?;
+        Ok(Arc::new(Self { db: Mutex::new(db) }))
+    }
+
+    pub fn get_settings(&self) -> CoreResult<AppSettings> {
+        let db = self.db.lock()?;
+        db.get_settings()
+    }
+
+    pub fn save_settings(&self, settings: AppSettings) -> CoreResult<()> {
+        if settings.day_start_hour > 12 {
+            return Err(CoreError::InvalidInput {
+                message: "Day start hour must be between 0 and 12.".to_string(),
+            });
+        }
+        let db = self.db.lock()?;
+        db.save_settings(&settings)
+    }
+
+    pub fn list_templates(&self, today_date: String) -> Vec<TemplateInfo> {
+        templates::built_in_templates(&today_date)
+    }
+
+    pub fn create_schedule(&self, mut schedule: Schedule, now_utc: String) -> CoreResult<Schedule> {
+        if schedule.name.trim().is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: "Schedule name cannot be empty.".to_string(),
+            });
+        }
+        validate_rule(&schedule.rule)?;
+        let _ = parse_date(&schedule.start_date)?;
+
+        if schedule.id.trim().is_empty() {
+            schedule.id = Uuid::new_v4().to_string();
+        }
+        schedule.rule_version = 1;
+        schedule.created_at_utc = now_utc.clone();
+        schedule.updated_at_utc = now_utc.clone();
+
+        let db = self.db.lock()?;
+        db.upsert_schedule(&schedule)?;
+        self.materialize_for_schedule_locked(&db, &schedule, &now_utc, 30)?;
+        Ok(schedule)
+    }
+
+    /// Updating a schedule increments `rule_version` if its rule changed and only
+    /// regenerates future *pending* occurrences, preserving all past history.
+    pub fn update_schedule(&self, mut schedule: Schedule, now_utc: String) -> CoreResult<Schedule> {
+        if schedule.name.trim().is_empty() {
+            return Err(CoreError::InvalidInput {
+                message: "Schedule name cannot be empty.".to_string(),
+            });
+        }
+        validate_rule(&schedule.rule)?;
+        let _ = parse_date(&schedule.start_date)?;
+
+        let db = self.db.lock()?;
+        let existing = db
+            .get_schedule(&schedule.id)?
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("Schedule '{}' not found.", schedule.id),
+            })?;
+
+        let rule_changed =
+            existing.rule != schedule.rule || existing.start_date != schedule.start_date;
+        schedule.rule_version = if rule_changed {
+            existing.rule_version.saturating_add(1)
+        } else {
+            existing.rule_version
+        };
+        schedule.created_at_utc = existing.created_at_utc;
+        schedule.updated_at_utc = now_utc.clone();
+
+        db.upsert_schedule(&schedule)?;
+        if rule_changed {
+            db.delete_pending_future_occurrences(&schedule.id, &now_utc)?;
+        }
+        if schedule.status == ScheduleStatus::Active {
+            self.materialize_for_schedule_locked(&db, &schedule, &now_utc, 30)?;
+        }
+        Ok(schedule)
+    }
+
+    pub fn set_schedule_status(
+        &self,
+        schedule_id: String,
+        status: ScheduleStatus,
+        now_utc: String,
+    ) -> CoreResult<Schedule> {
+        let db = self.db.lock()?;
+        let mut s = db
+            .get_schedule(&schedule_id)?
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("Schedule '{schedule_id}' not found."),
+            })?;
+        s.status = status;
+        s.updated_at_utc = now_utc.clone();
+        db.upsert_schedule(&s)?;
+        if status == ScheduleStatus::Active {
+            self.materialize_for_schedule_locked(&db, &s, &now_utc, 30)?;
+        }
+        Ok(s)
+    }
+
+    pub fn delete_schedule(&self, schedule_id: String) -> CoreResult<()> {
+        let db = self.db.lock()?;
+        db.delete_schedule(&schedule_id)
+    }
+
+    pub fn get_schedule(&self, schedule_id: String) -> CoreResult<Option<Schedule>> {
+        let db = self.db.lock()?;
+        db.get_schedule(&schedule_id)
+    }
+
+    pub fn list_schedules(&self, include_archived: bool) -> CoreResult<Vec<Schedule>> {
+        let db = self.db.lock()?;
+        db.list_schedules(include_archived)
+    }
+
+    /// Ensure occurrences exist across [now - 7 days, now + horizon_days] for all active schedules,
+    /// and mark overdue occurrences past their grace period as Missed.
+    pub fn sync_occurrences(&self, now_utc: String, horizon_days: u32) -> CoreResult<()> {
+        let db = self.db.lock()?;
+        let schedules = db.list_schedules(false)?;
+        for s in schedules {
+            if s.status == ScheduleStatus::Active {
+                self.materialize_for_schedule_locked(&db, &s, &now_utc, horizon_days.max(7))?;
+            }
+        }
+        self.mark_missed_locked(&db, &now_utc)?;
+        Ok(())
+    }
+
+    pub fn get_today_items(
+        &self,
+        logical_date: String,
+        now_utc: String,
+    ) -> CoreResult<Vec<TodayItem>> {
+        let db = self.db.lock()?;
+        let schedules = db.list_schedules(true)?;
+        let sched_map: HashMap<String, Schedule> =
+            schedules.into_iter().map(|s| (s.id.clone(), s)).collect();
+
+        // Ensure today's occurrences exist for active schedules
+        for s in sched_map.values() {
+            if s.status == ScheduleStatus::Active {
+                self.materialize_for_schedule_locked(&db, s, &now_utc, 14)?;
+            }
+        }
+
+        let occs = db.list_occurrences_for_date(&logical_date)?;
+        let mut items = Vec::new();
+        for occ in occs {
+            if let Some(s) = sched_map.get(&occ.schedule_id) {
+                if s.status == ScheduleStatus::Archived {
+                    continue;
+                }
+                let all_for_s = db.list_occurrences_for_schedule(&s.id)?;
+                let streak = streak_engine::compute_streak(s, &all_for_s);
+                items.push(TodayItem {
+                    occurrence: occ,
+                    schedule_name: s.name.clone(),
+                    schedule_category: s.category.clone(),
+                    schedule_icon: s.icon.clone(),
+                    schedule_color_hex: s.color_hex.clone(),
+                    target: s.target.clone(),
+                    priority: s.priority,
+                    current_streak: streak.current_streak,
+                    consistency_score: streak.consistency_score,
+                    rule_summary: format_rule_summary(&s.rule),
+                    chain_next_schedule_id: s.chain_next_schedule_id.clone(),
+                });
+            }
+        }
+        Ok(items)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_occurrence(
+        &self,
+        occurrence_id: String,
+        status: OccurrenceStatus,
+        value: Option<f64>,
+        note: String,
+        timestamp_utc: String,
+        tz_offset_seconds: i32,
+        skip_reason: Option<String>,
+    ) -> CoreResult<StreakInfo> {
+        let now_ts = parse_timestamp(&timestamp_utc)?;
+        let db = self.db.lock()?;
+        let mut occ = db
+            .get_occurrence(&occurrence_id)?
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("Occurrence '{occurrence_id}' not found."),
+            })?;
+
+        // Enforce 7-day backfill limit when marking past occurrences.
+        let occ_ts = parse_timestamp(&occ.start_utc)?;
+        let age_seconds = now_ts.as_second() - occ_ts.as_second();
+        if age_seconds > 7 * 24 * 60 * 60 + 24 * 60 * 60 {
+            return Err(CoreError::InvalidInput {
+                message: "Backfill is limited to 7 days in the past.".to_string(),
+            });
+        }
+
+        occ.status = status;
+        occ.recorded_value = value;
+        occ.note = note.clone();
+        occ.is_skipped_reason = skip_reason;
+        db.upsert_occurrence(&occ)?;
+
+        let log = LogEntry {
+            id: Uuid::new_v4().to_string(),
+            schedule_id: occ.schedule_id.clone(),
+            occurrence_id: Some(occ.id.clone()),
+            timestamp_utc,
+            tz_offset_seconds,
+            status,
+            value,
+            note,
+        };
+        db.insert_log(&log)?;
+
+        let schedule = db
+            .get_schedule(&occ.schedule_id)?
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("Schedule '{}' not found.", occ.schedule_id),
+            })?;
+        let all_occs = db.list_occurrences_for_schedule(&schedule.id)?;
+        Ok(streak_engine::compute_streak(&schedule, &all_occs))
+    }
+
+    pub fn reschedule_occurrence(
+        &self,
+        occurrence_id: String,
+        new_start_utc: String,
+        new_end_utc: String,
+    ) -> CoreResult<Occurrence> {
+        let _ = parse_timestamp(&new_start_utc)?;
+        let _ = parse_timestamp(&new_end_utc)?;
+        let db = self.db.lock()?;
+        let settings = db.get_settings()?;
+        let mut occ = db
+            .get_occurrence(&occurrence_id)?
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("Occurrence '{occurrence_id}' not found."),
+            })?;
+        let schedule = db
+            .get_schedule(&occ.schedule_id)?
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("Schedule '{}' not found.", occ.schedule_id),
+            })?;
+
+        let tz = resolve_timezone(&schedule.rule.timezone, &settings.default_timezone);
+        let new_zoned = parse_timestamp(&new_start_utc)?.to_zoned(tz);
+        if occ.rescheduled_from_utc.is_none() {
+            occ.rescheduled_from_utc = Some(occ.start_utc.clone());
+        }
+        occ.start_utc = new_start_utc;
+        occ.end_utc = new_end_utc;
+        occ.logical_date =
+            schedule_engine::to_logical_date(&new_zoned, settings.day_start_hour).to_string();
+        occ.status = OccurrenceStatus::Pending;
+        db.upsert_occurrence(&occ)?;
+        Ok(occ)
+    }
+
+    pub fn get_streak(&self, schedule_id: String) -> CoreResult<StreakInfo> {
+        let db = self.db.lock()?;
+        let s = db
+            .get_schedule(&schedule_id)?
+            .ok_or_else(|| CoreError::NotFound {
+                message: format!("Schedule '{schedule_id}' not found."),
+            })?;
+        let occs = db.list_occurrences_for_schedule(&schedule_id)?;
+        Ok(streak_engine::compute_streak(&s, &occs))
+    }
+
+    pub fn get_heatmap(&self, start_date: String, end_date: String) -> CoreResult<Vec<HeatmapDay>> {
+        let db = self.db.lock()?;
+        let occs = db.list_occurrences_in_date_range(&start_date, &end_date)?;
+        Ok(stats_engine::compute_heatmap(&occs, &start_date, &end_date))
+    }
+
+    pub fn get_stats(
+        &self,
+        period_label: String,
+        start_date: String,
+        end_date: String,
+        prev_start_date: String,
+        prev_end_date: String,
+    ) -> CoreResult<StatsSummary> {
+        let db = self.db.lock()?;
+        let settings = db.get_settings()?;
+        let cur = db.list_occurrences_in_date_range(&start_date, &end_date)?;
+        let prev = db.list_occurrences_in_date_range(&prev_start_date, &prev_end_date)?;
+        Ok(stats_engine::compute_stats_summary(
+            &period_label,
+            &cur,
+            &prev,
+            &settings.default_timezone,
+        ))
+    }
+
+    pub fn detect_conflicts_for_date(
+        &self,
+        logical_date: String,
+    ) -> CoreResult<Vec<ConflictWarning>> {
+        let db = self.db.lock()?;
+        let occs = db.list_occurrences_for_date(&logical_date)?;
+        let names: HashMap<String, String> = db
+            .list_schedules(false)?
+            .into_iter()
+            .map(|s| (s.id, s.name))
+            .collect();
+        Ok(detect_conflicts(&occs, &names))
+    }
+
+    /// Return only the nearest upcoming alarms (capped) so Android never exceeds AlarmManager limits.
+    pub fn get_upcoming_alarms(
+        &self,
+        now_utc: String,
+        max_count: u32,
+    ) -> CoreResult<Vec<UpcomingAlarm>> {
+        let now_ts = parse_timestamp(&now_utc)?;
+        let now_ms = now_ts.as_millisecond();
+        let db = self.db.lock()?;
+        let settings = db.get_settings()?;
+        let schedules = db.list_schedules(false)?;
+
+        let mut alarms = Vec::new();
+        for s in schedules {
+            if s.status != ScheduleStatus::Active {
+                continue;
+            }
+            self.materialize_for_schedule_locked(&db, &s, &now_utc, 7)?;
+            let occs = db.list_occurrences_for_schedule(&s.id)?;
+            let streak = streak_engine::compute_streak(&s, &occs);
+            let tz = resolve_timezone(&s.rule.timezone, &settings.default_timezone);
+
+            for occ in occs {
+                if occ.status != OccurrenceStatus::Pending {
+                    continue;
+                }
+                let occ_ts = match parse_timestamp(&occ.start_utc) {
+                    Ok(t) => t,
+                    Err(_) => continue,
+                };
+                for rem in &s.reminders {
+                    if !rem.enabled {
+                        continue;
+                    }
+                    let trigger_ts = occ_ts
+                        .checked_add(Span::new().minutes(i64::from(rem.offset_minutes)))
+                        .unwrap_or(occ_ts);
+                    let trigger_ms = trigger_ts.as_millisecond();
+                    if trigger_ms <= now_ms {
+                        continue;
+                    }
+                    if settings.quiet_hours_enabled {
+                        let local_hour = trigger_ts.to_zoned(tz.clone()).hour();
+                        let h = u8::try_from(local_hour.max(0)).unwrap_or(0);
+                        if is_in_quiet_hours(h, settings.quiet_start_hour, settings.quiet_end_hour)
+                        {
+                            continue;
+                        }
+                    }
+                    alarms.push(UpcomingAlarm {
+                        occurrence_id: occ.id.clone(),
+                        schedule_id: s.id.clone(),
+                        schedule_name: s.name.clone(),
+                        category: s.category.clone(),
+                        trigger_at_utc: trigger_ts.to_string(),
+                        trigger_at_epoch_ms: trigger_ms,
+                        full_screen_alarm: rem.full_screen_alarm,
+                        sound_enabled: rem.sound_enabled,
+                        vibrate_enabled: rem.vibrate_enabled,
+                        reminder_id: rem.id.clone(),
+                        is_streak_at_risk: streak.current_streak >= 3,
+                    });
+                }
+            }
+        }
+
+        alarms.sort_by_key(|a| a.trigger_at_epoch_ms);
+        alarms.truncate(max_count.clamp(1, 50) as usize);
+        Ok(alarms)
+    }
+
+    pub fn add_exception(&self, mut exception: ScheduleException) -> CoreResult<ScheduleException> {
+        let _ = parse_date(&exception.date)?;
+        if exception.id.trim().is_empty() {
+            exception.id = Uuid::new_v4().to_string();
+        }
+        let db = self.db.lock()?;
+        db.upsert_exception(&exception)?;
+        Ok(exception)
+    }
+
+    pub fn remove_exception(&self, id: String) -> CoreResult<()> {
+        let db = self.db.lock()?;
+        db.delete_exception(&id)
+    }
+
+    pub fn list_exceptions(&self) -> CoreResult<Vec<ScheduleException>> {
+        let db = self.db.lock()?;
+        db.list_exceptions()
+    }
+
+    pub fn export_backup_json(&self, exported_at_utc: String) -> CoreResult<String> {
+        let db = self.db.lock()?;
+        let bundle = BackupBundle {
+            schema_version: CURRENT_SCHEMA_VERSION,
+            exported_at_utc,
+            settings: db.get_settings()?,
+            schedules: db.list_schedules(true)?,
+            occurrences: db.list_all_occurrences()?,
+            logs: db.list_all_logs()?,
+            exceptions: db.list_exceptions()?,
+        };
+        export::bundle_to_json(&bundle)
+    }
+
+    pub fn import_backup_json(&self, json: String) -> CoreResult<()> {
+        let bundle = export::json_to_bundle(&json)?;
+        if bundle.schema_version > CURRENT_SCHEMA_VERSION {
+            return Err(CoreError::InvalidInput {
+                message: format!(
+                    "Backup schema v{} is newer than supported v{}.",
+                    bundle.schema_version, CURRENT_SCHEMA_VERSION
+                ),
+            });
+        }
+        let db = self.db.lock()?;
+        db.replace_all_from_backup(
+            &bundle.settings,
+            &bundle.schedules,
+            &bundle.occurrences,
+            &bundle.logs,
+            &bundle.exceptions,
+        )
+    }
+
+    pub fn export_csv(&self) -> CoreResult<String> {
+        let db = self.db.lock()?;
+        let schedules = db.list_schedules(true)?;
+        let occurrences = db.list_all_occurrences()?;
+        let logs = db.list_all_logs()?;
+        Ok(export::logs_to_csv(&schedules, &occurrences, &logs))
+    }
+}
+
+impl CadenceCore {
+    fn materialize_for_schedule_locked(
+        &self,
+        db: &Database,
+        schedule: &Schedule,
+        now_utc: &str,
+        horizon_days: u32,
+    ) -> CoreResult<()> {
+        let settings = db.get_settings()?;
+        let tz = resolve_timezone(&schedule.rule.timezone, &settings.default_timezone);
+        let now_zoned = parse_timestamp(now_utc)?.to_zoned(tz);
+        let today = now_zoned.date();
+        let range_start = today.checked_sub(Span::new().days(7)).unwrap_or(today);
+        let range_end = today
+            .checked_add(Span::new().days(i64::from(horizon_days)))
+            .unwrap_or(today);
+        let exceptions = db.list_exceptions()?;
+        let last_completed = db
+            .last_completed_date_for_schedule(&schedule.id)?
+            .and_then(|s| parse_date(&s).ok());
+
+        let generated = generate_occurrences_in_range(
+            schedule,
+            range_start,
+            range_end,
+            settings.week_start,
+            settings.day_start_hour,
+            &settings.default_timezone,
+            &exceptions,
+            last_completed,
+        )?;
+        for occ in generated {
+            db.insert_occurrence_ignore(&occ)?;
+        }
+        Ok(())
+    }
+
+    fn mark_missed_locked(&self, db: &Database, now_utc: &str) -> CoreResult<()> {
+        let now_ts = parse_timestamp(now_utc)?;
+        let schedules: HashMap<String, Schedule> = db
+            .list_schedules(true)?
+            .into_iter()
+            .map(|s| (s.id.clone(), s))
+            .collect();
+        let all_occs = db.list_all_occurrences()?;
+        for mut occ in all_occs {
+            if occ.status != OccurrenceStatus::Pending {
+                continue;
+            }
+            let Some(s) = schedules.get(&occ.schedule_id) else {
+                continue;
+            };
+            let end_ts = match parse_timestamp(&occ.end_utc) {
+                Ok(t) => t,
+                Err(_) => continue,
+            };
+            let deadline = end_ts
+                .checked_add(Span::new().minutes(i64::from(s.rule.grace_period_minutes)))
+                .unwrap_or(end_ts);
+            if now_ts > deadline {
+                occ.status = OccurrenceStatus::Missed;
+                db.upsert_occurrence(&occ)?;
+            }
+        }
+        Ok(())
+    }
+}
+
+fn is_in_quiet_hours(hour: u8, start_hour: u8, end_hour: u8) -> bool {
+    if start_hour == end_hour {
+        return false;
+    }
+    if start_hour < end_hour {
+        hour >= start_hour && hour < end_hour
+    } else {
+        hour >= start_hour || hour < end_hour
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{
+        Priority, RecurrencePattern, RecurrenceRule, ReminderConfig, TargetSpec, TimeOfDay,
+    };
+
+    #[test]
+    fn full_core_lifecycle_workout_every_3_days_and_rule_edit_preserves_history() {
+        let core = CadenceCore::open_in_memory().expect("in-memory db");
+        let workout = Schedule {
+            id: "workout-1".to_string(),
+            name: "Workout".to_string(),
+            description: "Strength session".to_string(),
+            category: "Fitness".to_string(),
+            icon: "fitness_center".to_string(),
+            color_hex: "#10B981".to_string(),
+            target: TargetSpec::YesNo,
+            rule: RecurrenceRule {
+                pattern: RecurrencePattern::EveryNDays {
+                    interval_days: 3,
+                    at_time: TimeOfDay { hour: 6, minute: 0 },
+                },
+                timezone: "UTC".to_string(),
+                relative_to_last_completion: false,
+                grace_period_minutes: 180,
+                daily_success_threshold_pct: 80,
+                window_duration_minutes: 60,
+            },
+            reminders: vec![ReminderConfig {
+                id: "r1".to_string(),
+                offset_minutes: 0,
+                repeat_interval_minutes: Some(15),
+                max_repeats: 2,
+                enabled: true,
+                full_screen_alarm: false,
+                sound_enabled: true,
+                vibrate_enabled: true,
+            }],
+            start_date: "2026-01-01".to_string(),
+            end_date: None,
+            end_after_count: None,
+            priority: Priority::High,
+            status: ScheduleStatus::Active,
+            chain_next_schedule_id: None,
+            rule_version: 1,
+            created_at_utc: String::new(),
+            updated_at_utc: String::new(),
+        };
+
+        let saved = core
+            .create_schedule(workout, "2026-01-01T00:00:00Z".to_string())
+            .expect("create schedule");
+        assert_eq!(saved.rule_version, 1);
+
+        let day1 = core
+            .get_today_items("2026-01-01".to_string(), "2026-01-01T05:00:00Z".to_string())
+            .expect("day1 items");
+        assert_eq!(day1.len(), 1);
+
+        // No workout on Jan 2
+        let day2 = core
+            .get_today_items("2026-01-02".to_string(), "2026-01-02T05:00:00Z".to_string())
+            .expect("day2 items");
+        assert!(day2.is_empty());
+
+        let streak = core
+            .record_occurrence(
+                day1[0].occurrence.id.clone(),
+                OccurrenceStatus::Completed,
+                None,
+                "Felt strong".to_string(),
+                "2026-01-01T06:20:00Z".to_string(),
+                0,
+                None,
+            )
+            .expect("complete day1");
+        assert_eq!(streak.current_streak, 1);
+
+        // Editing rule bumps rule_version and preserves completed Jan 1 occurrence.
+        let mut updated = saved.clone();
+        updated.rule.pattern = RecurrencePattern::EveryNDays {
+            interval_days: 2,
+            at_time: TimeOfDay { hour: 7, minute: 0 },
+        };
+        let saved2 = core
+            .update_schedule(updated, "2026-01-02T00:00:00Z".to_string())
+            .expect("update schedule");
+        assert_eq!(saved2.rule_version, 2);
+
+        let streak_after = core
+            .get_streak("workout-1".to_string())
+            .expect("streak after edit");
+        assert_eq!(streak_after.total_completed, 1);
+
+        // Backup & restore round-trip
+        let json = core
+            .export_backup_json("2026-01-02T00:00:00Z".to_string())
+            .expect("export json");
+        let core2 = CadenceCore::open_in_memory().expect("second db");
+        core2.import_backup_json(json).expect("import json");
+        assert_eq!(core2.list_schedules(true).expect("list").len(), 1);
+    }
+
+    #[test]
+    fn quiet_hours_and_upcoming_alarms_filter_correctly() {
+        let core = CadenceCore::open_in_memory().expect("db");
+        let mut settings = core.get_settings().expect("settings");
+        settings.quiet_hours_enabled = true;
+        settings.quiet_start_hour = 22;
+        settings.quiet_end_hour = 7;
+        core.save_settings(settings).expect("save settings");
+
+        let tpls = core.list_templates("2026-01-01".to_string());
+        let water = tpls
+            .into_iter()
+            .find(|t| t.id == "tpl_hydration")
+            .expect("hydration template")
+            .schedule;
+        core.create_schedule(water, "2026-01-01T00:00:00Z".to_string())
+            .expect("create water");
+
+        let alarms = core
+            .get_upcoming_alarms("2026-01-01T00:00:00Z".to_string(), 10)
+            .expect("alarms");
+        assert!(!alarms.is_empty());
+        // First water alarm must be at 08:00 UTC (never during 22:00-07:00)
+        assert!(alarms[0].trigger_at_utc.contains("T08:00:00Z"));
+    }
+}

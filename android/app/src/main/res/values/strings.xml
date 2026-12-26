@@ -1,0 +1,147 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Cadence</string>
+    <string name="app_tagline">Offline-first schedule &amp; habit tracker</string>
+
+    <!-- Navigation -->
+    <string name="nav_today">Today</string>
+    <string name="nav_calendar">Calendar</string>
+    <string name="nav_stats">Stats</string>
+    <string name="nav_templates">Templates</string>
+    <string name="nav_settings">Settings</string>
+    <string name="nav_diagnostics">Diagnostics</string>
+    <string name="nav_create">New Schedule</string>
+    <string name="nav_edit">Edit Schedule</string>
+    <string name="nav_detail">Details</string>
+
+    <!-- Common Actions -->
+    <string name="action_done">Done</string>
+    <string name="action_skip">Skip</string>
+    <string name="action_snooze">Snooze</string>
+    <string name="action_snooze_5">5 min</string>
+    <string name="action_snooze_15">15 min</string>
+    <string name="action_snooze_60">60 min</string>
+    <string name="action_start_timer">Start Timer</string>
+    <string name="action_undo">Undo</string>
+    <string name="action_save">Save</string>
+    <string name="action_cancel">Cancel</string>
+    <string name="action_delete">Delete</string>
+    <string name="action_pause">Pause</string>
+    <string name="action_resume">Resume</string>
+    <string name="action_archive">Archive</string>
+    <string name="action_back">Back</string>
+    <string name="action_add">Add</string>
+    <string name="action_test_notification">Send Test Notification</string>
+    <string name="action_open_settings">Open Settings</string>
+    <string name="action_export_json">Export JSON Backup</string>
+    <string name="action_export_csv">Export CSV Logs</string>
+    <string name="action_import_json">Import JSON Backup</string>
+    <string name="action_use_template">Use Template</string>
+
+    <!-- Today Screen -->
+    <string name="today_title">Today</string>
+    <string name="today_progress_format">%1$d of %2$d completed</string>
+    <string name="today_empty_title">All clear for today</string>
+    <string name="today_empty_subtitle">Tap + to add a schedule or browse templates.</string>
+    <string name="today_conflict_warning">%1$d overlapping schedule windows detected</string>
+    <string name="today_streak_badge">%1$d streak</string>
+    <string name="today_score_badge">Score %1$.0f</string>
+    <string name="today_marked_done">Completed %1$s</string>
+    <string name="today_marked_skipped">Skipped %1$s</string>
+
+    <!-- Schedule Editor -->
+    <string name="editor_simple_mode">Simple</string>
+    <string name="editor_advanced_mode">Advanced</string>
+    <string name="editor_name_label">Name</string>
+    <string name="editor_name_hint">e.g., Morning Workout</string>
+    <string name="editor_description_label">Description</string>
+    <string name="editor_category_label">Category</string>
+    <string name="editor_target_type_label">Target Type</string>
+    <string name="editor_recurrence_label">Repeat Rule</string>
+    <string name="editor_interval_label">Interval</string>
+    <string name="editor_time_label">Time (HH:MM)</string>
+    <string name="editor_active_start_label">Active Start</string>
+    <string name="editor_active_end_label">Active End</string>
+    <string name="editor_grace_period_label">Grace Period (minutes)</string>
+    <string name="editor_threshold_label">Daily Success Threshold (%)</string>
+    <string name="editor_rolling_label">Measure from last completion</string>
+    <string name="editor_preview_title">Schedule Preview</string>
+    <string name="editor_next_occurrences_title">Next 5 Occurrences</string>
+    <string name="editor_reminder_enabled">Enable reminder notification</string>
+    <string name="editor_fullscreen_alarm">Full-screen alarm mode</string>
+    <string name="editor_error_empty_name">Schedule name cannot be empty.</string>
+
+    <!-- Detail Screen -->
+    <string name="detail_current_streak">Current Streak</string>
+    <string name="detail_best_streak">Best Streak</string>
+    <string name="detail_freezes">Streak Freezes</string>
+    <string name="detail_consistency">Consistency Score</string>
+    <string name="detail_completed">Completed</string>
+    <string name="detail_missed">Missed</string>
+    <string name="detail_skipped">Skipped</string>
+    <string name="detail_rule_version">Rule version v%1$d (past history preserved)</string>
+    <string name="detail_freeze_used">Freeze used on %1$s</string>
+
+    <!-- Calendar & Stats -->
+    <string name="calendar_title">Calendar</string>
+    <string name="calendar_heatmap_title">Consistency Heatmap</string>
+    <string name="stats_title">Statistics</string>
+    <string name="stats_completion_rate">Completion Rate</string>
+    <string name="stats_vs_previous">vs previous period</string>
+    <string name="stats_best_hour">Most Consistent Hour</string>
+    <string name="stats_best_day">Most Consistent Day</string>
+    <string name="stats_by_weekday">By Weekday</string>
+
+    <!-- Templates -->
+    <string name="templates_title">Templates</string>
+    <string name="templates_subtitle">Start fast with curated schedules for study, fitness, and health.</string>
+
+    <!-- Settings -->
+    <string name="settings_title">Settings</string>
+    <string name="settings_theme_label">Theme</string>
+    <string name="settings_dynamic_color">Dynamic color (Material You)</string>
+    <string name="settings_week_start">First day of week</string>
+    <string name="settings_day_start_hour">Day rollover hour</string>
+    <string name="settings_quiet_hours">Quiet hours</string>
+    <string name="settings_morning_summary">Morning summary notification</string>
+    <string name="settings_evening_summary">Evening summary notification</string>
+    <string name="settings_streak_risk">Streak-at-risk alerts</string>
+    <string name="settings_data_section">Backup &amp; Export</string>
+    <string name="settings_diagnostics_item">Notification Diagnostics</string>
+    <string name="settings_core_status">Engine status</string>
+
+    <!-- Diagnostics -->
+    <string name="diagnostics_title">Diagnostics</string>
+    <string name="diagnostics_notif_permission">Notification permission</string>
+    <string name="diagnostics_exact_alarm">Exact alarm permission</string>
+    <string name="diagnostics_battery_opt">Battery optimization</string>
+    <string name="diagnostics_granted">Granted</string>
+    <string name="diagnostics_denied">Not granted</string>
+    <string name="diagnostics_exempt">Unrestricted</string>
+    <string name="diagnostics_restricted">Optimized (may delay alarms)</string>
+    <string name="diagnostics_exact_alarm_fallback">Exact alarms are disabled. Reminders will use approximate inexact scheduling until granted.</string>
+    <string name="diagnostics_oem_hint">On Xiaomi, Oppo, Vivo, and Samsung devices, enable Auto-start and set battery usage to Unrestricted so reminders stay reliable after reboot.</string>
+    <string name="diagnostics_test_sent">Test notification sent.</string>
+    <string name="diagnostics_upcoming_count">%1$d upcoming alarms scheduled (nearest only)</string>
+
+    <!-- Notifications -->
+    <string name="notif_channel_default_name">Schedule Reminders</string>
+    <string name="notif_channel_default_desc">Alerts for scheduled habits and routines.</string>
+    <string name="notif_channel_summary_name">Daily Summaries</string>
+    <string name="notif_channel_summary_desc">Morning and evening habit digests.</string>
+    <string name="notif_streak_at_risk">Streak at risk! Complete now to keep your streak alive.</string>
+    <string name="notif_reminder_body">Scheduled now. Mark done, snooze, or skip.</string>
+    <string name="notif_test_title">Cadence Test Reminder</string>
+    <string name="notif_test_body">Notifications are working properly on this device.</string>
+
+    <!-- Timer -->
+    <string name="timer_title">Focus Timer</string>
+    <string name="timer_start">Start</string>
+    <string name="timer_pause">Pause</string>
+    <string name="timer_reset">Reset</string>
+    <string name="timer_complete">Complete</string>
+
+    <!-- Widget -->
+    <string name="widget_today_label">Cadence Today</string>
+    <string name="widget_empty">No schedules left today</string>
+</resources>
