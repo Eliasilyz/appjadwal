@@ -79,10 +79,28 @@ fun ScheduleDetailScreen(
         ) {
             schedule?.let { s ->
                 Text(
-                    text = s.description.ifBlank { s.category },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                    text = "${s.category} • ${stringResource(R.string.detail_start_date, s.startDate)}",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary
                 )
+                if (s.description.isNotBlank()) {
+                    Card(modifier = Modifier.fillMaxWidth()) {
+                        Column(
+                            modifier = Modifier.padding(14.dp),
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            Text(
+                                text = stringResource(R.string.detail_description_title),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                            Text(
+                                text = s.description,
+                                style = MaterialTheme.typography.bodyMedium
+                            )
+                        }
+                    }
+                }
                 Text(
                     text = stringResource(R.string.detail_rule_version, s.ruleVersion.toInt()),
                     style = MaterialTheme.typography.labelMedium

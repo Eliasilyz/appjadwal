@@ -339,6 +339,17 @@ impl Database {
         Ok(())
     }
 
+    /// Delete all pending occurrences for a schedule (used when rule or start_date changes).
+    /// Completed, partial, skipped, and missed history is always preserved.
+    pub fn delete_all_pending_occurrences(&self, schedule_id: &str) -> CoreResult<()> {
+        self.conn.execute(
+            "DELETE FROM occurrences
+             WHERE schedule_id = ?1 AND status = '\"Pending\"'",
+            params![schedule_id],
+        )?;
+        Ok(())
+    }
+
     pub fn get_occurrence(&self, id: &str) -> CoreResult<Option<Occurrence>> {
         self.conn
             .query_row(

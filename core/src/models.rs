@@ -333,6 +333,7 @@ pub struct StreakInfo {
 pub struct TodayItem {
     pub occurrence: Occurrence,
     pub schedule_name: String,
+    pub schedule_description: String,
     pub schedule_category: String,
     pub schedule_icon: String,
     pub schedule_color_hex: String,

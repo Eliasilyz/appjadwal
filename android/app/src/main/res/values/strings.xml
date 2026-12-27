@@ -54,7 +54,15 @@
     <string name="editor_advanced_mode">Advanced</string>
     <string name="editor_name_label">Name</string>
     <string name="editor_name_hint">e.g., Morning Workout</string>
-    <string name="editor_description_label">Description</string>
+    <string name="editor_description_label">Description / Instructions</string>
+    <string name="editor_description_hint">e.g., Push-ups 3x12 (keep core tight)\nSquats 3x15\nPlank 60s</string>
+    <string name="editor_start_date_label">Start Date (YYYY-MM-DD)</string>
+    <string name="editor_start_date_hint">Set to yesterday if today is a rest day.</string>
+    <string name="editor_start_date_yesterday">Yesterday</string>
+    <string name="editor_start_date_today">Today</string>
+    <string name="editor_start_date_tomorrow">Tomorrow</string>
+    <string name="editor_pick_date">Pick</string>
+    <string name="editor_error_invalid_date">Use YYYY-MM-DD format for start date.</string>
     <string name="editor_category_label">Category</string>
     <string name="editor_target_type_label">Target Type</string>
     <string name="editor_recurrence_label">Repeat Rule</string>
@@ -80,6 +88,8 @@
     <string name="detail_missed">Missed</string>
     <string name="detail_skipped">Skipped</string>
     <string name="detail_rule_version">Rule version v%1$d (past history preserved)</string>
+    <string name="detail_start_date">Starts %1$s</string>
+    <string name="detail_description_title">Description &amp; Notes</string>
     <string name="detail_freeze_used">Freeze used on %1$s</string>
 
     <!-- Calendar & Stats -->

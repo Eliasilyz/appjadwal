@@ -148,7 +148,7 @@ impl CadenceCore {
 
         db.upsert_schedule(&schedule)?;
         if rule_changed {
-            db.delete_pending_future_occurrences(&schedule.id, &now_utc)?;
+            db.delete_all_pending_occurrences(&schedule.id)?;
         }
         if schedule.status == ScheduleStatus::Active {
             self.materialize_for_schedule_locked(&db, &schedule, &now_utc, 30)?;
@@ -235,6 +235,7 @@ impl CadenceCore {
                 items.push(TodayItem {
                     occurrence: occ,
                     schedule_name: s.name.clone(),
+                    schedule_description: s.description.clone(),
                     schedule_category: s.category.clone(),
                     schedule_icon: s.icon.clone(),
                     schedule_color_hex: s.color_hex.clone(),
@@ -706,6 +707,66 @@ mod tests {
         let core2 = CadenceCore::open_in_memory().expect("second db");
         core2.import_backup_json(json).expect("import json");
         assert_eq!(core2.list_schedules(true).expect("list").len(), 1);
+    }
+
+    #[test]
+    fn changing_start_date_to_yesterday_clears_todays_pending_for_rest_day() {
+        let core = CadenceCore::open_in_memory().expect("db");
+        let workout = Schedule {
+            id: "wo-rest".to_string(),
+            name: "Home Workout".to_string(),
+            description: "Push-ups 3x12\nSquats 3x15\nPlank 60s".to_string(),
+            category: "Fitness".to_string(),
+            icon: "fitness_center".to_string(),
+            color_hex: "#10B981".to_string(),
+            target: TargetSpec::YesNo,
+            rule: RecurrenceRule {
+                pattern: RecurrencePattern::EveryNDays {
+                    interval_days: 2,
+                    at_time: TimeOfDay { hour: 6, minute: 0 },
+                },
+                timezone: "UTC".to_string(),
+                relative_to_last_completion: false,
+                grace_period_minutes: 60,
+                daily_success_threshold_pct: 80,
+                window_duration_minutes: 60,
+            },
+            reminders: Vec::new(),
+            start_date: "2026-01-02".to_string(),
+            end_date: None,
+            end_after_count: None,
+            priority: Priority::High,
+            status: ScheduleStatus::Active,
+            chain_next_schedule_id: None,
+            rule_version: 1,
+            created_at_utc: String::new(),
+            updated_at_utc: String::new(),
+        };
+
+        let created = core
+            .create_schedule(workout, "2026-01-02T12:00:00Z".to_string())
+            .expect("create");
+        let today_before = core
+            .get_today_items("2026-01-02".to_string(), "2026-01-02T12:00:00Z".to_string())
+            .expect("before");
+        assert_eq!(today_before.len(), 1);
+        assert!(today_before[0].schedule_description.contains("Push-ups"));
+
+        // Move start date to yesterday (2026-01-01) so today (2026-01-02) is a rest day.
+        let mut updated = created;
+        updated.start_date = "2026-01-01".to_string();
+        core.update_schedule(updated, "2026-01-02T12:05:00Z".to_string())
+            .expect("update start_date");
+
+        let today_after = core
+            .get_today_items("2026-01-02".to_string(), "2026-01-02T12:05:00Z".to_string())
+            .expect("after");
+        assert!(today_after.is_empty());
+
+        let tomorrow = core
+            .get_today_items("2026-01-03".to_string(), "2026-01-02T12:05:00Z".to_string())
+            .expect("tomorrow");
+        assert_eq!(tomorrow.len(), 1);
     }
 
     #[test]

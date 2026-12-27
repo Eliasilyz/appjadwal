@@ -1,5 +1,6 @@
 package com.cadence.habits.ui.screens
 
+import android.app.DatePickerDialog
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
@@ -19,6 +20,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.Switch
@@ -32,6 +34,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
@@ -46,6 +49,7 @@ import com.cadence.habits.core.SchedulePreview
 import com.cadence.habits.core.ScheduleStatus
 import com.cadence.habits.core.TargetSpec
 import com.cadence.habits.core.TimeOfDay
+import java.time.LocalDate
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -54,10 +58,17 @@ fun ScheduleEditorScreen(
     scheduleId: String?,
     onDone: () -> Unit
 ) {
+    val context = LocalContext.current
+    val todayDate = remember { LocalDate.now() }
+    val yesterdayStr = remember { todayDate.minusDays(1).toString() }
+    val todayStr = remember { todayDate.toString() }
+    val tomorrowStr = remember { todayDate.plusDays(1).toString() }
+
     var advancedMode by remember { mutableStateOf(false) }
     var name by remember { mutableStateOf("") }
     var description by remember { mutableStateOf("") }
     var category by remember { mutableStateOf("Health") }
+    var startDateText by remember { mutableStateOf(todayStr) }
     var intervalText by remember { mutableStateOf("1") }
     var hourText by remember { mutableStateOf("08") }
     var minuteText by remember { mutableStateOf("00") }
@@ -78,6 +89,7 @@ fun ScheduleEditorScreen(
                 name = existing.name
                 description = existing.description
                 category = existing.category
+                startDateText = existing.startDate.ifBlank { todayStr }
                 rolling = existing.rule.relativeToLastCompletion
                 graceMinutes = existing.rule.gracePeriodMinutes.toString()
                 thresholdPct = existing.rule.dailySuccessThresholdPct.toString()
@@ -101,6 +113,24 @@ fun ScheduleEditorScreen(
                 }
             }
         }
+    }
+
+    fun isValidIsoDate(text: String): Boolean = runCatching {
+        LocalDate.parse(text.trim())
+    }.isSuccess
+
+    fun openDatePicker() {
+        val current = runCatching { LocalDate.parse(startDateText.trim()) }.getOrElse { todayDate }
+        DatePickerDialog(
+            context,
+            { _, year, monthZeroBased, dayOfMonth ->
+                startDateText = LocalDate.of(year, monthZeroBased + 1, dayOfMonth).toString()
+                errorMessage = null
+            },
+            current.year,
+            current.monthValue - 1,
+            current.dayOfMonth
+        ).show()
     }
 
     fun buildSchedule(): Schedule {
@@ -143,6 +173,7 @@ fun ScheduleEditorScreen(
         } else {
             emptyList()
         }
+        val safeStartDate = if (isValidIsoDate(startDateText)) startDateText.trim() else todayStr
         return Schedule(
             id = scheduleId ?: "",
             name = name.trim(),
@@ -153,7 +184,7 @@ fun ScheduleEditorScreen(
             target = TargetSpec.YesNo,
             rule = rule,
             reminders = reminders,
-            startDate = repository.todayIso(),
+            startDate = safeStartDate,
             endDate = null,
             endAfterCount = null,
             priority = Priority.MEDIUM,
@@ -165,8 +196,10 @@ fun ScheduleEditorScreen(
         )
     }
 
-    LaunchedEffect(mode, intervalText, hourText, minuteText, activeStartHour, activeEndHour, rolling) {
-        preview = repository.previewRule(buildSchedule(), 5u).getOrNull()
+    LaunchedEffect(mode, intervalText, hourText, minuteText, activeStartHour, activeEndHour, rolling, startDateText) {
+        if (isValidIsoDate(startDateText)) {
+            preview = repository.previewRule(buildSchedule(), 5u).getOrNull()
+        }
     }
 
     Scaffold(
@@ -216,6 +249,9 @@ fun ScheduleEditorScreen(
                 value = description,
                 onValueChange = { description = it },
                 label = { Text(stringResource(R.string.editor_description_label)) },
+                placeholder = { Text(stringResource(R.string.editor_description_hint)) },
+                minLines = 3,
+                maxLines = 8,
                 modifier = Modifier.fillMaxWidth()
             )
             OutlinedTextField(
@@ -225,6 +261,45 @@ fun ScheduleEditorScreen(
                 singleLine = true,
                 modifier = Modifier.fillMaxWidth()
             )
+
+            Text(stringResource(R.string.editor_start_date_label), style = MaterialTheme.typography.titleSmall)
+            Text(
+                text = stringResource(R.string.editor_start_date_hint),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant
+            )
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                OutlinedTextField(
+                    value = startDateText,
+                    onValueChange = { startDateText = it },
+                    singleLine = true,
+                    modifier = Modifier.weight(1f)
+                )
+                OutlinedButton(onClick = { openDatePicker() }) {
+                    Text(stringResource(R.string.editor_pick_date))
+                }
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(
+                    selected = startDateText.trim() == yesterdayStr,
+                    onClick = { startDateText = yesterdayStr },
+                    label = { Text(stringResource(R.string.editor_start_date_yesterday)) }
+                )
+                FilterChip(
+                    selected = startDateText.trim() == todayStr,
+                    onClick = { startDateText = todayStr },
+                    label = { Text(stringResource(R.string.editor_start_date_today)) }
+                )
+                FilterChip(
+                    selected = startDateText.trim() == tomorrowStr,
+                    onClick = { startDateText = tomorrowStr },
+                    label = { Text(stringResource(R.string.editor_start_date_tomorrow)) }
+                )
+            }
 
             Text(stringResource(R.string.editor_recurrence_label), style = MaterialTheme.typography.titleSmall)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -339,6 +414,10 @@ fun ScheduleEditorScreen(
 
             Button(
                 onClick = {
+                    if (!isValidIsoDate(startDateText)) {
+                        errorMessage = context.getString(R.string.editor_error_invalid_date)
+                        return@Button
+                    }
                     val s = buildSchedule()
                     val result = if (scheduleId == null) repository.createSchedule(s) else repository.updateSchedule(s)
                     result
