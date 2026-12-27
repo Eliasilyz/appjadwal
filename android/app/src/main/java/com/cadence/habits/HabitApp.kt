@@ -6,13 +6,31 @@ import com.cadence.habits.alarms.NotificationHelper
 import com.cadence.habits.bridge.CoreRepository
 
 class HabitApp : Application() {
-    lateinit var repository: CoreRepository
+    var repositoryOrNull: CoreRepository? = null
+        private set
+
+    val repository: CoreRepository
+        get() = repositoryOrNull ?: error("Repository failed to initialize: ${startupError?.message}")
+
+    var startupError: Throwable? = null
         private set
 
     override fun onCreate() {
         super.onCreate()
-        repository = CoreRepository(this)
-        NotificationHelper.createChannels(this)
-        AlarmScheduler.rescheduleNearestAlarms(this, repository)
+        try {
+            NotificationHelper.createChannels(this)
+        } catch (_: Throwable) {
+            // Non-fatal during startup; surfaced in Diagnostics screen
+        }
+
+        try {
+            val repo = CoreRepository(this)
+            repositoryOrNull = repo
+            runCatching {
+                AlarmScheduler.rescheduleNearestAlarms(this, repo)
+            }
+        } catch (t: Throwable) {
+            startupError = t
+        }
     }
 }
