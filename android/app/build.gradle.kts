@@ -3,6 +3,7 @@ import java.util.Properties
 
 plugins {
     alias(libs.plugins.android.application)
+    alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
 }
 
@@ -59,6 +60,10 @@ android {
         targetCompatibility = JavaVersion.VERSION_17
     }
 
+    kotlinOptions {
+        jvmTarget = "17"
+    }
+
     buildFeatures {
         compose = true
         buildConfig = true
@@ -67,7 +72,7 @@ android {
     sourceSets {
         getByName("main") {
             jniLibs.srcDirs("src/main/jniLibs")
-            java.srcDirs("src/main/java", "src/main/java/uniffi")
+            java.srcDirs("src/main/java", "src/main/uniffi")
         }
     }
 
@@ -83,7 +88,7 @@ android {
 
 val rustCoreDir = rootProject.projectDir.parentFile.resolve("core")
 val jniLibsDir = project.file("src/main/jniLibs")
-val uniffiOutDir = project.file("src/main/java/uniffi")
+val uniffiOutDir = project.file("src/main/uniffi")
 
 val buildRustCore = tasks.register<Exec>("buildRustCore") {
     group = "rust"

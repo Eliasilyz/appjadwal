@@ -105,13 +105,13 @@ fun ScheduleEditorScreen(
 
     fun buildSchedule(): Schedule {
         val interval = (intervalText.toUIntOrNull() ?: 1u).coerceAtLeast(1u)
-        val hour = (hourText.toUByteOrNull() ?: 8u).coerceAtMost(23u)
-        val minute = (minuteText.toUByteOrNull() ?: 0u).coerceAtMost(59u)
+        val hour = (hourText.toUByteOrNull() ?: 8.toUByte()).coerceAtMost(23.toUByte())
+        val minute = (minuteText.toUByteOrNull() ?: 0.toUByte()).coerceAtMost(59.toUByte())
         val pattern = when (mode) {
             "hourly" -> RecurrencePattern.EveryNMinutes(
                 intervalMinutes = interval * 60u,
-                activeStart = TimeOfDay((activeStartHour.toUByteOrNull() ?: 8u).coerceAtMost(23u), 0u),
-                activeEnd = TimeOfDay((activeEndHour.toUByteOrNull() ?: 20u).coerceAtMost(23u), 0u)
+                activeStart = TimeOfDay((activeStartHour.toUByteOrNull() ?: 8.toUByte()).coerceAtMost(23.toUByte()), 0.toUByte()),
+                activeEnd = TimeOfDay((activeEndHour.toUByteOrNull() ?: 20.toUByte()).coerceAtMost(23.toUByte()), 0.toUByte())
             )
             "once" -> RecurrencePattern.Once
             else -> RecurrencePattern.EveryNDays(
@@ -124,7 +124,7 @@ fun ScheduleEditorScreen(
             timezone = repository.systemTimezoneId(),
             relativeToLastCompletion = rolling,
             gracePeriodMinutes = graceMinutes.toUIntOrNull() ?: 60u,
-            dailySuccessThresholdPct = (thresholdPct.toUByteOrNull() ?: 80u).coerceIn(1u, 100u),
+            dailySuccessThresholdPct = (thresholdPct.toUByteOrNull() ?: 80.toUByte()).coerceIn(1.toUByte(), 100.toUByte()),
             windowDurationMinutes = 60u
         )
         val reminders = if (reminderEnabled) {
