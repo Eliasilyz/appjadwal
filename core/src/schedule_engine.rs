@@ -26,7 +26,7 @@ pub fn parse_date(date_str: &str) -> CoreResult<Date> {
         .trim()
         .parse::<Date>()
         .map_err(|e| CoreError::DateTime {
-            message: format!("Invalid date '{date_str}': {e}"),
+            detail: format!("Invalid date '{date_str}': {e}"),
         })
 }
 
@@ -35,7 +35,7 @@ pub fn parse_timestamp(ts_str: &str) -> CoreResult<Timestamp> {
         .trim()
         .parse::<Timestamp>()
         .map_err(|e| CoreError::DateTime {
-            message: format!("Invalid timestamp '{ts_str}': {e}"),
+            detail: format!("Invalid timestamp '{ts_str}': {e}"),
         })
 }
 
@@ -56,7 +56,7 @@ pub fn build_zoned_safe(date: Date, time_of_day: &TimeOfDay, tz: &TimeZone) -> C
     let dt = DateTime::from_parts(date, time);
     // jiff resolves DST gaps/folds deterministically via Compatible disambiguation.
     dt.to_zoned(tz.clone()).map_err(|e| CoreError::DateTime {
-        message: format!("Failed to resolve local time {dt} in timezone: {e}"),
+        detail: format!("Failed to resolve local time {dt} in timezone: {e}"),
     })
 }
 
@@ -248,7 +248,7 @@ pub fn format_rule_summary(rule: &RecurrenceRule) -> String {
 pub fn validate_rule(rule: &RecurrenceRule) -> CoreResult<()> {
     if rule.daily_success_threshold_pct == 0 || rule.daily_success_threshold_pct > 100 {
         return Err(CoreError::InvalidInput {
-            message: "Daily success threshold must be between 1 and 100.".to_string(),
+            detail: "Daily success threshold must be between 1 and 100.".to_string(),
         });
     }
     match &rule.pattern {
@@ -260,12 +260,12 @@ pub fn validate_rule(rule: &RecurrenceRule) -> CoreResult<()> {
         } => {
             if *interval_minutes == 0 {
                 return Err(CoreError::InvalidInput {
-                    message: "Interval minutes must be greater than 0.".to_string(),
+                    detail: "Interval minutes must be greater than 0.".to_string(),
                 });
             }
             if active_start.to_minutes() > active_end.to_minutes() {
                 return Err(CoreError::InvalidInput {
-                    message: "Active window start time must be before or equal to end time."
+                    detail: "Active window start time must be before or equal to end time."
                         .to_string(),
                 });
             }
@@ -275,7 +275,7 @@ pub fn validate_rule(rule: &RecurrenceRule) -> CoreResult<()> {
         | RecurrencePattern::AfterCompletionDays { interval_days, .. } => {
             if *interval_days == 0 {
                 return Err(CoreError::InvalidInput {
-                    message: "Interval days must be greater than 0.".to_string(),
+                    detail: "Interval days must be greater than 0.".to_string(),
                 });
             }
             Ok(())
@@ -287,12 +287,12 @@ pub fn validate_rule(rule: &RecurrenceRule) -> CoreResult<()> {
         } => {
             if *interval_weeks == 0 {
                 return Err(CoreError::InvalidInput {
-                    message: "Interval weeks must be greater than 0.".to_string(),
+                    detail: "Interval weeks must be greater than 0.".to_string(),
                 });
             }
             if weekdays.is_empty() {
                 return Err(CoreError::InvalidInput {
-                    message: "Select at least one weekday.".to_string(),
+                    detail: "Select at least one weekday.".to_string(),
                 });
             }
             Ok(())
@@ -304,18 +304,18 @@ pub fn validate_rule(rule: &RecurrenceRule) -> CoreResult<()> {
         } => {
             if *interval_months == 0 {
                 return Err(CoreError::InvalidInput {
-                    message: "Interval months must be greater than 0.".to_string(),
+                    detail: "Interval months must be greater than 0.".to_string(),
                 });
             }
             match pattern {
                 MonthlyPattern::DayOfMonth { day } if *day == 0 || *day > 31 => {
                     Err(CoreError::InvalidInput {
-                        message: "Day of month must be between 1 and 31.".to_string(),
+                        detail: "Day of month must be between 1 and 31.".to_string(),
                     })
                 }
                 MonthlyPattern::NthWeekday { nth, .. } if *nth == 0 || *nth < -1 || *nth > 5 => {
                     Err(CoreError::InvalidInput {
-                        message: "Nth weekday must be 1..5 or -1 (last).".to_string(),
+                        detail: "Nth weekday must be 1..5 or -1 (last).".to_string(),
                     })
                 }
                 _ => Ok(()),
@@ -324,12 +324,12 @@ pub fn validate_rule(rule: &RecurrenceRule) -> CoreResult<()> {
         RecurrencePattern::Yearly { month, day, .. } => {
             if *month == 0 || *month > 12 {
                 return Err(CoreError::InvalidInput {
-                    message: "Month must be between 1 and 12.".to_string(),
+                    detail: "Month must be between 1 and 12.".to_string(),
                 });
             }
             if *day == 0 || *day > 31 {
                 return Err(CoreError::InvalidInput {
-                    message: "Day must be between 1 and 31.".to_string(),
+                    detail: "Day must be between 1 and 31.".to_string(),
                 });
             }
             Ok(())
@@ -337,7 +337,7 @@ pub fn validate_rule(rule: &RecurrenceRule) -> CoreResult<()> {
         RecurrencePattern::QuotaPerPeriod { count, .. } => {
             if *count == 0 {
                 return Err(CoreError::InvalidInput {
-                    message: "Target count per period must be greater than 0.".to_string(),
+                    detail: "Target count per period must be greater than 0.".to_string(),
                 });
             }
             Ok(())
@@ -345,7 +345,7 @@ pub fn validate_rule(rule: &RecurrenceRule) -> CoreResult<()> {
         RecurrencePattern::SpecificTimesDaily { times } => {
             if times.is_empty() {
                 return Err(CoreError::InvalidInput {
-                    message: "Provide at least one daily time.".to_string(),
+                    detail: "Provide at least one daily time.".to_string(),
                 });
             }
             Ok(())
@@ -353,7 +353,7 @@ pub fn validate_rule(rule: &RecurrenceRule) -> CoreResult<()> {
         RecurrencePattern::CustomCycle { phases, .. } => {
             if phases.is_empty() || phases.iter().all(|p| p.days == 0) {
                 return Err(CoreError::InvalidInput {
-                    message: "Custom cycle must have at least one phase with days > 0.".to_string(),
+                    detail: "Custom cycle must have at least one phase with days > 0.".to_string(),
                 });
             }
             Ok(())

@@ -85,7 +85,7 @@ impl CadenceCore {
     pub fn save_settings(&self, settings: AppSettings) -> CoreResult<()> {
         if settings.day_start_hour > 12 {
             return Err(CoreError::InvalidInput {
-                message: "Day start hour must be between 0 and 12.".to_string(),
+                detail: "Day start hour must be between 0 and 12.".to_string(),
             });
         }
         let db = self.db.lock()?;
@@ -99,7 +99,7 @@ impl CadenceCore {
     pub fn create_schedule(&self, mut schedule: Schedule, now_utc: String) -> CoreResult<Schedule> {
         if schedule.name.trim().is_empty() {
             return Err(CoreError::InvalidInput {
-                message: "Schedule name cannot be empty.".to_string(),
+                detail: "Schedule name cannot be empty.".to_string(),
             });
         }
         validate_rule(&schedule.rule)?;
@@ -123,7 +123,7 @@ impl CadenceCore {
     pub fn update_schedule(&self, mut schedule: Schedule, now_utc: String) -> CoreResult<Schedule> {
         if schedule.name.trim().is_empty() {
             return Err(CoreError::InvalidInput {
-                message: "Schedule name cannot be empty.".to_string(),
+                detail: "Schedule name cannot be empty.".to_string(),
             });
         }
         validate_rule(&schedule.rule)?;
@@ -133,7 +133,7 @@ impl CadenceCore {
         let existing = db
             .get_schedule(&schedule.id)?
             .ok_or_else(|| CoreError::NotFound {
-                message: format!("Schedule '{}' not found.", schedule.id),
+                detail: format!("Schedule '{}' not found.", schedule.id),
             })?;
 
         let rule_changed =
@@ -166,7 +166,7 @@ impl CadenceCore {
         let mut s = db
             .get_schedule(&schedule_id)?
             .ok_or_else(|| CoreError::NotFound {
-                message: format!("Schedule '{schedule_id}' not found."),
+                detail: format!("Schedule '{schedule_id}' not found."),
             })?;
         s.status = status;
         s.updated_at_utc = now_utc.clone();
@@ -266,7 +266,7 @@ impl CadenceCore {
         let mut occ = db
             .get_occurrence(&occurrence_id)?
             .ok_or_else(|| CoreError::NotFound {
-                message: format!("Occurrence '{occurrence_id}' not found."),
+                detail: format!("Occurrence '{occurrence_id}' not found."),
             })?;
 
         // Enforce 7-day backfill limit when marking past occurrences.
@@ -274,7 +274,7 @@ impl CadenceCore {
         let age_seconds = now_ts.as_second() - occ_ts.as_second();
         if age_seconds > 7 * 24 * 60 * 60 + 24 * 60 * 60 {
             return Err(CoreError::InvalidInput {
-                message: "Backfill is limited to 7 days in the past.".to_string(),
+                detail: "Backfill is limited to 7 days in the past.".to_string(),
             });
         }
 
@@ -299,7 +299,7 @@ impl CadenceCore {
         let schedule = db
             .get_schedule(&occ.schedule_id)?
             .ok_or_else(|| CoreError::NotFound {
-                message: format!("Schedule '{}' not found.", occ.schedule_id),
+                detail: format!("Schedule '{}' not found.", occ.schedule_id),
             })?;
         let all_occs = db.list_occurrences_for_schedule(&schedule.id)?;
         Ok(streak_engine::compute_streak(&schedule, &all_occs))
@@ -318,12 +318,12 @@ impl CadenceCore {
         let mut occ = db
             .get_occurrence(&occurrence_id)?
             .ok_or_else(|| CoreError::NotFound {
-                message: format!("Occurrence '{occurrence_id}' not found."),
+                detail: format!("Occurrence '{occurrence_id}' not found."),
             })?;
         let schedule = db
             .get_schedule(&occ.schedule_id)?
             .ok_or_else(|| CoreError::NotFound {
-                message: format!("Schedule '{}' not found.", occ.schedule_id),
+                detail: format!("Schedule '{}' not found.", occ.schedule_id),
             })?;
 
         let tz = resolve_timezone(&schedule.rule.timezone, &settings.default_timezone);
@@ -345,7 +345,7 @@ impl CadenceCore {
         let s = db
             .get_schedule(&schedule_id)?
             .ok_or_else(|| CoreError::NotFound {
-                message: format!("Schedule '{schedule_id}' not found."),
+                detail: format!("Schedule '{schedule_id}' not found."),
             })?;
         let occs = db.list_occurrences_for_schedule(&schedule_id)?;
         Ok(streak_engine::compute_streak(&s, &occs))
@@ -500,7 +500,7 @@ impl CadenceCore {
         let bundle = export::json_to_bundle(&json)?;
         if bundle.schema_version > CURRENT_SCHEMA_VERSION {
             return Err(CoreError::InvalidInput {
-                message: format!(
+                detail: format!(
                     "Backup schema v{} is newer than supported v{}.",
                     bundle.schema_version, CURRENT_SCHEMA_VERSION
                 ),

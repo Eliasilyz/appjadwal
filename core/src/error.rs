@@ -2,32 +2,32 @@ use thiserror::Error;
 
 #[derive(Debug, Error, uniffi::Error)]
 pub enum CoreError {
-    #[error("Database error: {message}")]
-    Database { message: String },
+    #[error("Database error: {detail}")]
+    Database { detail: String },
 
-    #[error("Invalid input: {message}")]
-    InvalidInput { message: String },
+    #[error("Invalid input: {detail}")]
+    InvalidInput { detail: String },
 
-    #[error("Not found: {message}")]
-    NotFound { message: String },
+    #[error("Not found: {detail}")]
+    NotFound { detail: String },
 
-    #[error("Serialization error: {message}")]
-    Serialization { message: String },
+    #[error("Serialization error: {detail}")]
+    Serialization { detail: String },
 
-    #[error("Date/time error: {message}")]
-    DateTime { message: String },
+    #[error("Date/time error: {detail}")]
+    DateTime { detail: String },
 
-    #[error("Rule conflict: {message}")]
-    Conflict { message: String },
+    #[error("Rule conflict: {detail}")]
+    Conflict { detail: String },
 
-    #[error("Internal error: {message}")]
-    Internal { message: String },
+    #[error("Internal error: {detail}")]
+    Internal { detail: String },
 }
 
 impl From<rusqlite::Error> for CoreError {
     fn from(err: rusqlite::Error) -> Self {
         Self::Database {
-            message: err.to_string(),
+            detail: err.to_string(),
         }
     }
 }
@@ -35,7 +35,7 @@ impl From<rusqlite::Error> for CoreError {
 impl From<serde_json::Error> for CoreError {
     fn from(err: serde_json::Error) -> Self {
         Self::Serialization {
-            message: err.to_string(),
+            detail: err.to_string(),
         }
     }
 }
@@ -43,7 +43,7 @@ impl From<serde_json::Error> for CoreError {
 impl From<jiff::Error> for CoreError {
     fn from(err: jiff::Error) -> Self {
         Self::DateTime {
-            message: err.to_string(),
+            detail: err.to_string(),
         }
     }
 }
@@ -51,7 +51,7 @@ impl From<jiff::Error> for CoreError {
 impl<T> From<std::sync::PoisonError<T>> for CoreError {
     fn from(_: std::sync::PoisonError<T>) -> Self {
         Self::Internal {
-            message: "Database lock poisoned".to_string(),
+            detail: "Database lock poisoned".to_string(),
         }
     }
 }

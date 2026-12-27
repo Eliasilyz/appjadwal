@@ -261,7 +261,7 @@ impl Database {
             .execute("DELETE FROM schedules WHERE id = ?1", params![id])?;
         if affected == 0 {
             return Err(CoreError::NotFound {
-                message: format!("Schedule '{id}' not found"),
+                detail: format!("Schedule '{id}' not found"),
             });
         }
         Ok(())
