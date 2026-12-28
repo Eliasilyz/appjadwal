@@ -67,6 +67,12 @@
     <string name="editor_category_label">Category</string>
     <string name="editor_target_type_label">Target Type</string>
     <string name="editor_recurrence_label">Repeat Rule</string>
+    <string name="editor_time_mode_label">Schedule Mode</string>
+    <string name="editor_time_mode_at_time">At time</string>
+    <string name="editor_time_mode_by_time">By time (deadline)</string>
+    <string name="editor_deadline_reminders_label">Pre-deadline reminders (minutes before)</string>
+    <string name="editor_reminder_before_1">First reminder (min)</string>
+    <string name="editor_reminder_before_2">Second reminder (min)</string>
     <string name="editor_interval_label">Interval</string>
     <string name="editor_time_label">Time (HH:MM)</string>
     <string name="editor_active_start_label">Active Start</string>

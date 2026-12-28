@@ -6,7 +6,7 @@ use std::collections::HashSet;
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
     ConflictWarning, MonthlyPattern, Occurrence, OccurrenceStatus, QuotaPeriod, RecurrencePattern,
-    RecurrenceRule, Schedule, ScheduleException, SchedulePreview, TimeOfDay, Weekday,
+    RecurrenceRule, Schedule, ScheduleException, SchedulePreview, TimeMode, TimeOfDay, Weekday,
 };
 
 pub fn resolve_timezone(tz_id: &str, fallback_tz: &str) -> TimeZone {
@@ -135,13 +135,14 @@ pub fn format_rule_summary(rule: &RecurrenceRule) -> String {
             } else {
                 ""
             };
+            let time_phrase = match rule.time_mode {
+                TimeMode::ByTime => format!("· by {}", at_time.format_hm()),
+                TimeMode::AtTime => format!("at {}", at_time.format_hm()),
+            };
             if *interval_days == 1 {
-                format!("Every day at {}{suffix}", at_time.format_hm())
+                format!("Every day {time_phrase}{suffix}")
             } else {
-                format!(
-                    "Every {interval_days} days at {}{suffix}",
-                    at_time.format_hm()
-                )
+                format!("Every {interval_days} days {time_phrase}{suffix}")
             }
         }
         RecurrencePattern::EveryNWeeks {
@@ -621,14 +622,40 @@ pub fn generate_occurrences_in_range(
                         break;
                     }
                 }
-                let start_zoned = build_zoned_safe(cur, &t, &tz)?;
-                let end_zoned = start_zoned
-                    .checked_add(Span::new().minutes(i64::from(window_mins)))
-                    .unwrap_or_else(|_| start_zoned.clone());
-                let logical = to_logical_date(&start_zoned, day_start_hour);
+                let (start_zoned, end_zoned, logical, det_epoch) = if schedule.rule.time_mode
+                    == TimeMode::ByTime
+                    && !matches!(
+                        schedule.rule.pattern,
+                        RecurrencePattern::EveryNMinutes { .. }
+                            | RecurrencePattern::SpecificTimesDaily { .. }
+                    ) {
+                    let day_start = TimeOfDay {
+                        hour: day_start_hour.min(23),
+                        minute: 0,
+                    };
+                    let window_start = build_zoned_safe(cur, &day_start, &tz)?;
+                    // If deadline hour is earlier than day_start_hour, the deadline falls
+                    // after midnight on the next calendar day.
+                    let deadline_date = if day_start_hour > 0 && t.hour < day_start_hour {
+                        cur.tomorrow().unwrap_or(cur)
+                    } else {
+                        cur
+                    };
+                    let deadline = build_zoned_safe(deadline_date, &t, &tz)?;
+                    let epoch = deadline.timestamp().as_second();
+                    (window_start, deadline, cur, epoch)
+                } else {
+                    let start_z = build_zoned_safe(cur, &t, &tz)?;
+                    let end_z = start_z
+                        .checked_add(Span::new().minutes(i64::from(window_mins)))
+                        .unwrap_or_else(|_| start_z.clone());
+                    let logical_d = to_logical_date(&start_z, day_start_hour);
+                    let epoch = start_z.timestamp().as_second();
+                    (start_z, end_z, logical_d, epoch)
+                };
                 let start_utc = start_zoned.timestamp().to_string();
                 let end_utc = end_zoned.timestamp().to_string();
-                let det_id = format!("{}_{}", schedule.id, start_zoned.timestamp().as_second());
+                let det_id = format!("{}_{}", schedule.id, det_epoch);
                 out.push(Occurrence {
                     id: det_id,
                     schedule_id: schedule.id.clone(),
@@ -787,6 +814,7 @@ mod tests {
                 grace_period_minutes: 0,
                 daily_success_threshold_pct: 80,
                 window_duration_minutes: 60,
+                time_mode: TimeMode::AtTime,
             },
             reminders: Vec::new(),
             start_date: start_date.to_string(),

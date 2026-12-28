@@ -81,8 +81,14 @@ pub fn compute_stats_summary(
 
         let is_completed = occ.status == OccurrenceStatus::Completed;
 
-        // Bucket hour using local timezone conversion from start_utc.
-        if let Ok(ts) = parse_timestamp(&occ.start_utc) {
+        // Bucket hour using actual completion time in local TZ (falling back to start_utc for
+        // non-completed or legacy rows lacking completed_at_utc).
+        let hour_source = occ
+            .completed_at_utc
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&occ.start_utc);
+        if let Ok(ts) = parse_timestamp(hour_source) {
             let z = ts.to_zoned(tz.clone());
             let h = usize::try_from(z.hour().max(0)).unwrap_or(0).min(23);
             hour_buckets[h].1 += 1;
@@ -390,5 +396,36 @@ mod tests {
         assert!((d20.ratio - d21.ratio).abs() < f64::EPSILON);
         assert_eq!(d22.missed, 1);
         assert_eq!(d29.pending, 1);
+    }
+
+    #[test]
+    fn most_consistent_hour_uses_completion_time_not_deadline_hour() {
+        // Scheduled at 23:00 WIB (16:00 UTC), actually completed at 09:00 WIB (02:00 UTC).
+        let mut o1 = make_occ(
+            "1",
+            "2026-12-21T16:00:00Z",
+            "2026-12-21",
+            OccurrenceStatus::Completed,
+        );
+        o1.completed_at_utc = Some("2026-12-21T02:00:00Z".to_string());
+        let mut o2 = make_occ(
+            "2",
+            "2026-12-22T16:00:00Z",
+            "2026-12-22",
+            OccurrenceStatus::Completed,
+        );
+        o2.completed_at_utc = Some("2026-12-22T02:15:00Z".to_string());
+        let mut o3 = make_occ(
+            "3",
+            "2026-12-23T16:00:00Z",
+            "2026-12-23",
+            OccurrenceStatus::Completed,
+        );
+        o3.completed_at_utc = Some("2026-12-23T02:45:00Z".to_string());
+
+        let stats = compute_stats_summary("Last 30 days", &[o1, o2, o3], &[], "Asia/Jakarta");
+        assert_eq!(stats.best_hour, Some(9));
+        assert_eq!(stats.best_hour_samples, 3);
+        assert_eq!(stats.by_hour[23].total, 0);
     }
 }

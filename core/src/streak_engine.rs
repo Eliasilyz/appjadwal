@@ -199,6 +199,7 @@ mod tests {
                 grace_period_minutes: 0,
                 daily_success_threshold_pct: 80,
                 window_duration_minutes: 60,
+                time_mode: crate::models::TimeMode::AtTime,
             },
             reminders: Vec::new(),
             start_date: "2026-01-01".to_string(),

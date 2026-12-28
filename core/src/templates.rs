@@ -44,6 +44,7 @@ fn make_schedule(
             grace_period_minutes: 60,
             daily_success_threshold_pct: 80,
             window_duration_minutes: 60,
+            time_mode: crate::models::TimeMode::AtTime,
         },
         reminders,
         start_date: start_date.to_string(),

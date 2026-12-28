@@ -210,6 +210,18 @@ pub enum RecurrencePattern {
     },
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum TimeMode {
+    /// Scheduled at an exact start time.
+    AtTime,
+    /// Deadline mode: can be completed any time from day start until the deadline time.
+    ByTime,
+}
+
+fn default_time_mode_by_time() -> TimeMode {
+    TimeMode::ByTime
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
 pub struct RecurrenceRule {
     pub pattern: RecurrencePattern,
@@ -223,6 +235,10 @@ pub struct RecurrenceRule {
     pub daily_success_threshold_pct: u8,
     /// Duration of each occurrence window in minutes (defaults to 60 if 0).
     pub window_duration_minutes: u32,
+    /// Whether the scheduled time is a fixed start ("At time") or a deadline ("By time").
+    /// Defaults to `ByTime` when deserializing existing schedules saved before this field existed.
+    #[serde(default = "default_time_mode_by_time")]
+    pub time_mode: TimeMode,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]

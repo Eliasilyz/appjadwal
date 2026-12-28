@@ -48,6 +48,7 @@ import com.cadence.habits.core.Schedule
 import com.cadence.habits.core.SchedulePreview
 import com.cadence.habits.core.ScheduleStatus
 import com.cadence.habits.core.TargetSpec
+import com.cadence.habits.core.TimeMode
 import com.cadence.habits.core.TimeOfDay
 import java.time.LocalDate
 
@@ -70,15 +71,18 @@ fun ScheduleEditorScreen(
     var category by remember { mutableStateOf("Health") }
     var startDateText by remember { mutableStateOf(todayStr) }
     var intervalText by remember { mutableStateOf("1") }
-    var hourText by remember { mutableStateOf("08") }
+    var hourText by remember { mutableStateOf("23") }
     var minuteText by remember { mutableStateOf("00") }
     var mode by remember { mutableStateOf("days") } // "days" | "hourly" | "once"
+    var timeMode by remember { mutableStateOf(TimeMode.BY_TIME) }
     var activeStartHour by remember { mutableStateOf("08") }
     var activeEndHour by remember { mutableStateOf("20") }
     var graceMinutes by remember { mutableStateOf("60") }
     var thresholdPct by remember { mutableStateOf("80") }
     var rolling by remember { mutableStateOf(false) }
     var reminderEnabled by remember { mutableStateOf(true) }
+    var reminderBefore1 by remember { mutableStateOf("120") }
+    var reminderBefore2 by remember { mutableStateOf("30") }
     var fullScreenAlarm by remember { mutableStateOf(false) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var preview by remember { mutableStateOf<SchedulePreview?>(null) }
@@ -90,11 +94,24 @@ fun ScheduleEditorScreen(
                 description = existing.description
                 category = existing.category
                 startDateText = existing.startDate.ifBlank { todayStr }
+                timeMode = existing.rule.timeMode
                 rolling = existing.rule.relativeToLastCompletion
                 graceMinutes = existing.rule.gracePeriodMinutes.toString()
                 thresholdPct = existing.rule.dailySuccessThresholdPct.toString()
-                reminderEnabled = existing.reminders.firstOrNull()?.enabled ?: true
+                reminderEnabled = existing.reminders.any { it.enabled }
                 fullScreenAlarm = existing.reminders.firstOrNull()?.fullScreenAlarm ?: false
+                if (existing.rule.timeMode == TimeMode.BY_TIME && existing.reminders.isNotEmpty()) {
+                    val sortedOffsets = existing.reminders
+                        .filter { it.offsetMinutes < 0 }
+                        .map { kotlin.math.abs(it.offsetMinutes) }
+                        .sortedDescending()
+                    if (sortedOffsets.isNotEmpty()) {
+                        reminderBefore1 = sortedOffsets[0].toString()
+                    }
+                    if (sortedOffsets.size >= 2) {
+                        reminderBefore2 = sortedOffsets[1].toString()
+                    }
+                }
                 when (val p = existing.rule.pattern) {
                     is RecurrencePattern.EveryNDays -> {
                         mode = "days"
@@ -135,13 +152,19 @@ fun ScheduleEditorScreen(
 
     fun buildSchedule(): Schedule {
         val interval = (intervalText.toUIntOrNull() ?: 1u).coerceAtLeast(1u)
-        val hour = (hourText.toUByteOrNull() ?: 8.toUByte()).coerceAtMost(23.toUByte())
+        val hour = (hourText.toUByteOrNull() ?: 23.toUByte()).coerceAtMost(23.toUByte())
         val minute = (minuteText.toUByteOrNull() ?: 0.toUByte()).coerceAtMost(59.toUByte())
         val pattern = when (mode) {
             "hourly" -> RecurrencePattern.EveryNMinutes(
                 intervalMinutes = interval * 60u,
-                activeStart = TimeOfDay((activeStartHour.toUByteOrNull() ?: 8.toUByte()).coerceAtMost(23.toUByte()), 0.toUByte()),
-                activeEnd = TimeOfDay((activeEndHour.toUByteOrNull() ?: 20.toUByte()).coerceAtMost(23.toUByte()), 0.toUByte())
+                activeStart = TimeOfDay(
+                    (activeStartHour.toUByteOrNull() ?: 8.toUByte()).coerceAtMost(23.toUByte()),
+                    0.toUByte()
+                ),
+                activeEnd = TimeOfDay(
+                    (activeEndHour.toUByteOrNull() ?: 20.toUByte()).coerceAtMost(23.toUByte()),
+                    0.toUByte()
+                )
             )
             "once" -> RecurrencePattern.Once
             else -> RecurrencePattern.EveryNDays(
@@ -149,15 +172,37 @@ fun ScheduleEditorScreen(
                 atTime = TimeOfDay(hour, minute)
             )
         }
+        val effectiveTimeMode = if (mode == "hourly") TimeMode.AT_TIME else timeMode
         val rule = RecurrenceRule(
             pattern = pattern,
             timezone = repository.systemTimezoneId(),
             relativeToLastCompletion = rolling,
             gracePeriodMinutes = graceMinutes.toUIntOrNull() ?: 60u,
-            dailySuccessThresholdPct = (thresholdPct.toUByteOrNull() ?: 80.toUByte()).coerceIn(1.toUByte(), 100.toUByte()),
-            windowDurationMinutes = 60u
+            dailySuccessThresholdPct = (thresholdPct.toUByteOrNull() ?: 80.toUByte())
+                .coerceIn(1.toUByte(), 100.toUByte()),
+            windowDurationMinutes = 60u,
+            timeMode = effectiveTimeMode
         )
-        val reminders = if (reminderEnabled) {
+        val reminders = if (!reminderEnabled) {
+            emptyList()
+        } else if (effectiveTimeMode == TimeMode.BY_TIME) {
+            val offsets = listOfNotNull(
+                reminderBefore1.toIntOrNull()?.takeIf { it > 0 },
+                reminderBefore2.toIntOrNull()?.takeIf { it > 0 }
+            ).distinct().sortedDescending()
+            offsets.map { mins ->
+                ReminderConfig(
+                    id = "rem_before_$mins",
+                    offsetMinutes = -mins,
+                    repeatIntervalMinutes = null,
+                    maxRepeats = 0u,
+                    enabled = true,
+                    fullScreenAlarm = fullScreenAlarm,
+                    soundEnabled = true,
+                    vibrateEnabled = true
+                )
+            }
+        } else {
             listOf(
                 ReminderConfig(
                     id = "rem_primary",
@@ -170,8 +215,6 @@ fun ScheduleEditorScreen(
                     vibrateEnabled = true
                 )
             )
-        } else {
-            emptyList()
         }
         val safeStartDate = if (isValidIsoDate(startDateText)) startDateText.trim() else todayStr
         return Schedule(
@@ -196,7 +239,17 @@ fun ScheduleEditorScreen(
         )
     }
 
-    LaunchedEffect(mode, intervalText, hourText, minuteText, activeStartHour, activeEndHour, rolling, startDateText) {
+    LaunchedEffect(
+        mode,
+        timeMode,
+        intervalText,
+        hourText,
+        minuteText,
+        activeStartHour,
+        activeEndHour,
+        rolling,
+        startDateText
+    ) {
         if (isValidIsoDate(startDateText)) {
             preview = repository.previewRule(buildSchedule(), 5u).getOrNull()
         }
@@ -210,7 +263,10 @@ fun ScheduleEditorScreen(
                 },
                 navigationIcon = {
                     IconButton(onClick = onDone) {
-                        Icon(Icons.AutoMirrored.Filled.ArrowBack, contentDescription = stringResource(R.string.action_back))
+                        Icon(
+                            Icons.AutoMirrored.Filled.ArrowBack,
+                            contentDescription = stringResource(R.string.action_back)
+                        )
                     }
                 }
             )
@@ -308,6 +364,22 @@ fun ScheduleEditorScreen(
                 FilterChip(selected = mode == "once", onClick = { mode = "once" }, label = { Text("Once") })
             }
 
+            if (mode != "hourly") {
+                Text(stringResource(R.string.editor_time_mode_label), style = MaterialTheme.typography.titleSmall)
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    FilterChip(
+                        selected = timeMode == TimeMode.BY_TIME,
+                        onClick = { timeMode = TimeMode.BY_TIME },
+                        label = { Text(stringResource(R.string.editor_time_mode_by_time)) }
+                    )
+                    FilterChip(
+                        selected = timeMode == TimeMode.AT_TIME,
+                        onClick = { timeMode = TimeMode.AT_TIME },
+                        label = { Text(stringResource(R.string.editor_time_mode_at_time)) }
+                    )
+                }
+            }
+
             if (mode != "once") {
                 OutlinedTextField(
                     value = intervalText,
@@ -396,13 +468,47 @@ fun ScheduleEditorScreen(
                 Switch(checked = reminderEnabled, onCheckedChange = { reminderEnabled = it })
             }
 
+            if (reminderEnabled && mode != "hourly" && timeMode == TimeMode.BY_TIME) {
+                Text(
+                    text = stringResource(R.string.editor_deadline_reminders_label),
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(
+                        value = reminderBefore1,
+                        onValueChange = { reminderBefore1 = it.filter(Char::isDigit) },
+                        label = { Text(stringResource(R.string.editor_reminder_before_1)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                    OutlinedTextField(
+                        value = reminderBefore2,
+                        onValueChange = { reminderBefore2 = it.filter(Char::isDigit) },
+                        label = { Text(stringResource(R.string.editor_reminder_before_2)) },
+                        singleLine = true,
+                        modifier = Modifier.weight(1f)
+                    )
+                }
+            }
+
             preview?.let { p ->
                 Card(modifier = Modifier.fillMaxWidth()) {
-                    Column(modifier = Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(stringResource(R.string.editor_preview_title), style = MaterialTheme.typography.titleSmall, fontWeight = FontWeight.Bold)
+                    Column(
+                        modifier = Modifier.padding(14.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            stringResource(R.string.editor_preview_title),
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold
+                        )
                         Text(p.summarySentence, color = MaterialTheme.colorScheme.primary)
                         Spacer(modifier = Modifier.height(4.dp))
-                        Text(stringResource(R.string.editor_next_occurrences_title), style = MaterialTheme.typography.labelMedium)
+                        Text(
+                            stringResource(R.string.editor_next_occurrences_title),
+                            style = MaterialTheme.typography.labelMedium
+                        )
                         p.nextOccurrencesLocal.forEach { slot ->
                             Text("• $slot", style = MaterialTheme.typography.bodySmall)
                         }
@@ -419,7 +525,11 @@ fun ScheduleEditorScreen(
                         return@Button
                     }
                     val s = buildSchedule()
-                    val result = if (scheduleId == null) repository.createSchedule(s) else repository.updateSchedule(s)
+                    val result = if (scheduleId == null) {
+                        repository.createSchedule(s)
+                    } else {
+                        repository.updateSchedule(s)
+                    }
                     result
                         .onSuccess { onDone() }
                         .onFailure { errorMessage = it.message }

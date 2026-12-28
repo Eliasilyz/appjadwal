@@ -22,6 +22,21 @@ object AlarmScheduler {
         val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
         val useExact = canScheduleExact(context)
 
+        // Cancel previously registered slots so completed/deleted occurrences never fire.
+        for (i in 0 until MAX_SCHEDULED_ALARMS.toInt()) {
+            val cancelIntent = Intent(context, AlarmReceiver::class.java)
+            val existing = PendingIntent.getBroadcast(
+                context,
+                i + 1000,
+                cancelIntent,
+                PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+            )
+            if (existing != null) {
+                am.cancel(existing)
+                existing.cancel()
+            }
+        }
+
         alarms.forEachIndexed { index, alarm ->
             scheduleAlarm(context, am, alarm, index + 1000, useExact)
         }

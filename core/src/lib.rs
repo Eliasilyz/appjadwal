@@ -232,7 +232,8 @@ impl CadenceCore {
                 }
                 let all_for_s = db.list_occurrences_for_schedule(&s.id)?;
                 let streak = streak_engine::compute_streak(s, &all_for_s);
-                let is_done_early = occ.status == OccurrenceStatus::Completed
+                let is_done_early = s.rule.time_mode == crate::models::TimeMode::AtTime
+                    && occ.status == OccurrenceStatus::Completed
                     && match (&occ.completed_at_utc, parse_timestamp(&occ.start_utc)) {
                         (Some(done_str), Ok(start_ts)) => parse_timestamp(done_str)
                             .map(|done_ts| done_ts < start_ts)
@@ -442,7 +443,12 @@ impl CadenceCore {
                 if occ.status != OccurrenceStatus::Pending {
                     continue;
                 }
-                let occ_ts = match parse_timestamp(&occ.start_utc) {
+                let anchor_str = if s.rule.time_mode == crate::models::TimeMode::ByTime {
+                    &occ.end_utc
+                } else {
+                    &occ.start_utc
+                };
+                let occ_ts = match parse_timestamp(anchor_str) {
                     Ok(t) => t,
                     Err(_) => continue,
                 };
@@ -657,6 +663,7 @@ mod tests {
                 grace_period_minutes: 180,
                 daily_success_threshold_pct: 80,
                 window_duration_minutes: 60,
+                time_mode: crate::models::TimeMode::AtTime,
             },
             reminders: vec![ReminderConfig {
                 id: "r1".to_string(),
@@ -754,6 +761,7 @@ mod tests {
                 grace_period_minutes: 60,
                 daily_success_threshold_pct: 80,
                 window_duration_minutes: 60,
+                time_mode: crate::models::TimeMode::AtTime,
             },
             reminders: Vec::new(),
             start_date: "2026-01-02".to_string(),
@@ -817,6 +825,7 @@ mod tests {
                 grace_period_minutes: 60,
                 daily_success_threshold_pct: 80,
                 window_duration_minutes: 60,
+                time_mode: crate::models::TimeMode::AtTime,
             },
             reminders: Vec::new(),
             start_date: "2026-12-28".to_string(),
@@ -853,6 +862,211 @@ mod tests {
             .get_today_items("2026-12-28".to_string(), "2026-12-28T02:03:00Z".to_string())
             .expect("after");
         assert!(after[0].is_done_early);
+    }
+
+    #[test]
+    fn deadline_mode_morning_2259_missed_after_2300_and_after_midnight() {
+        use crate::models::TimeMode;
+
+        // 1. Existing JSON without `time_mode` defaults to ByTime.
+        let legacy_json = r#"{
+            "pattern": { "EveryNDays": { "interval_days": 2, "at_time": { "hour": 23, "minute": 0 } } },
+            "timezone": "Asia/Jakarta",
+            "relative_to_last_completion": false,
+            "grace_period_minutes": 0,
+            "daily_success_threshold_pct": 80,
+            "window_duration_minutes": 60
+        }"#;
+        let legacy_rule: RecurrenceRule =
+            serde_json::from_str(legacy_json).expect("deserialize legacy rule");
+        assert_eq!(legacy_rule.time_mode, TimeMode::ByTime);
+        assert_eq!(format_rule_summary(&legacy_rule), "Every 2 days · by 23:00");
+
+        // 2. Complete in morning (09:00 WIB == 02:00 UTC) => on time, NOT done early.
+        let core = CadenceCore::open_in_memory().expect("db");
+        let s = Schedule {
+            id: "dl-1".to_string(),
+            name: "Workout".to_string(),
+            description: String::new(),
+            category: "Fitness".to_string(),
+            icon: "fitness_center".to_string(),
+            color_hex: "#10B981".to_string(),
+            target: TargetSpec::YesNo,
+            rule: RecurrenceRule {
+                pattern: RecurrencePattern::EveryNDays {
+                    interval_days: 2,
+                    at_time: TimeOfDay {
+                        hour: 23,
+                        minute: 0,
+                    },
+                },
+                timezone: "Asia/Jakarta".to_string(),
+                relative_to_last_completion: false,
+                grace_period_minutes: 0,
+                daily_success_threshold_pct: 80,
+                window_duration_minutes: 60,
+                time_mode: TimeMode::ByTime,
+            },
+            reminders: vec![
+                ReminderConfig {
+                    id: "r_2h".to_string(),
+                    offset_minutes: -120,
+                    repeat_interval_minutes: None,
+                    max_repeats: 0,
+                    enabled: true,
+                    full_screen_alarm: false,
+                    sound_enabled: true,
+                    vibrate_enabled: true,
+                },
+                ReminderConfig {
+                    id: "r_30m".to_string(),
+                    offset_minutes: -30,
+                    repeat_interval_minutes: None,
+                    max_repeats: 0,
+                    enabled: true,
+                    full_screen_alarm: false,
+                    sound_enabled: true,
+                    vibrate_enabled: true,
+                },
+            ],
+            start_date: "2026-12-28".to_string(),
+            end_date: None,
+            end_after_count: None,
+            priority: Priority::High,
+            status: ScheduleStatus::Active,
+            chain_next_schedule_id: None,
+            rule_version: 1,
+            created_at_utc: String::new(),
+            updated_at_utc: String::new(),
+        };
+        core.create_schedule(s, "2026-12-28T01:00:00Z".to_string())
+            .expect("create");
+
+        // Reminders anchored to 23:00 WIB (16:00 UTC) => 21:00 WIB (14:00 UTC) & 22:30 WIB (15:30 UTC).
+        let alarms = core
+            .get_upcoming_alarms("2026-12-28T01:00:00Z".to_string(), 5)
+            .expect("alarms");
+        assert!(alarms[0].trigger_at_utc.contains("2026-12-28T14:00:00Z"));
+        assert!(alarms[1].trigger_at_utc.contains("2026-12-28T15:30:00Z"));
+
+        // Morning completion at 09:00 WIB (02:00 UTC) is on time and cancels alarms.
+        let items = core
+            .get_today_items("2026-12-28".to_string(), "2026-12-28T02:00:00Z".to_string())
+            .expect("items");
+        core.record_occurrence(
+            items[0].occurrence.id.clone(),
+            OccurrenceStatus::Completed,
+            None,
+            String::new(),
+            "2026-12-28T02:00:00Z".to_string(),
+            7 * 3600,
+            None,
+        )
+        .expect("complete morning");
+        let after_morning = core
+            .get_today_items("2026-12-28".to_string(), "2026-12-28T02:00:00Z".to_string())
+            .expect("after morning");
+        assert_eq!(
+            after_morning[0].occurrence.status,
+            OccurrenceStatus::Completed
+        );
+        assert!(!after_morning[0].is_done_early);
+
+        // Dec 30 occurrence: complete at 22:59 WIB (15:59 UTC) => still on time.
+        let dec30 = core
+            .get_today_items("2026-12-30".to_string(), "2026-12-30T15:59:00Z".to_string())
+            .expect("dec30");
+        core.record_occurrence(
+            dec30[0].occurrence.id.clone(),
+            OccurrenceStatus::Completed,
+            None,
+            String::new(),
+            "2026-12-30T15:59:00Z".to_string(),
+            7 * 3600,
+            None,
+        )
+        .expect("complete 22:59");
+        let dec30_after = core
+            .get_today_items("2026-12-30".to_string(), "2026-12-30T15:59:00Z".to_string())
+            .expect("dec30 after");
+        assert_eq!(
+            dec30_after[0].occurrence.status,
+            OccurrenceStatus::Completed
+        );
+        assert!(!dec30_after[0].is_done_early);
+
+        // Jan 1 occurrence: past 23:00 WIB (at 23:01 WIB == 16:01 UTC) => Missed.
+        core.sync_occurrences("2027-01-01T16:01:00Z".to_string(), 7)
+            .expect("sync past deadline");
+        let jan1 = core
+            .get_today_items("2027-01-01".to_string(), "2027-01-01T16:01:00Z".to_string())
+            .expect("jan1");
+        assert_eq!(jan1[0].occurrence.status, OccurrenceStatus::Missed);
+
+        // 3. Deadline after midnight (01:00 WIB with day_start_hour = 3).
+        let core2 = CadenceCore::open_in_memory().expect("db2");
+        let mut settings = core2.get_settings().expect("settings");
+        settings.day_start_hour = 3;
+        settings.default_timezone = "Asia/Jakarta".to_string();
+        core2.save_settings(settings).expect("save");
+        let late = Schedule {
+            id: "dl-late".to_string(),
+            name: "Late Journal".to_string(),
+            description: String::new(),
+            category: "Growth".to_string(),
+            icon: "menu_book".to_string(),
+            color_hex: "#4F46E5".to_string(),
+            target: TargetSpec::YesNo,
+            rule: RecurrenceRule {
+                pattern: RecurrencePattern::EveryNDays {
+                    interval_days: 1,
+                    at_time: TimeOfDay { hour: 1, minute: 0 },
+                },
+                timezone: "Asia/Jakarta".to_string(),
+                relative_to_last_completion: false,
+                grace_period_minutes: 0,
+                daily_success_threshold_pct: 80,
+                window_duration_minutes: 60,
+                time_mode: TimeMode::ByTime,
+            },
+            reminders: Vec::new(),
+            start_date: "2026-12-28".to_string(),
+            end_date: None,
+            end_after_count: None,
+            priority: Priority::Medium,
+            status: ScheduleStatus::Active,
+            chain_next_schedule_id: None,
+            rule_version: 1,
+            created_at_utc: String::new(),
+            updated_at_utc: String::new(),
+        };
+        core2
+            .create_schedule(late, "2026-12-28T01:00:00Z".to_string())
+            .expect("create late");
+        let dec28_late = core2
+            .get_today_items("2026-12-28".to_string(), "2026-12-28T05:00:00Z".to_string())
+            .expect("dec28 late");
+        // Deadline for logical date 2026-12-28 is 2026-12-29 01:00 WIB == 2026-12-28T18:00:00Z.
+        assert!(dec28_late[0]
+            .occurrence
+            .end_utc
+            .contains("2026-12-28T18:00:00Z"));
+        // Still pending at 2026-12-29 00:30 WIB (2026-12-28T17:30:00Z).
+        core2
+            .sync_occurrences("2026-12-28T17:30:00Z".to_string(), 7)
+            .expect("sync before after-midnight deadline");
+        let before_dl = core2
+            .get_today_items("2026-12-28".to_string(), "2026-12-28T17:30:00Z".to_string())
+            .expect("before_dl");
+        assert_eq!(before_dl[0].occurrence.status, OccurrenceStatus::Pending);
+        // Missed at 2026-12-29 01:05 WIB (2026-12-28T18:05:00Z).
+        core2
+            .sync_occurrences("2026-12-28T18:05:00Z".to_string(), 7)
+            .expect("sync after after-midnight deadline");
+        let after_dl = core2
+            .get_today_items("2026-12-28".to_string(), "2026-12-28T18:05:00Z".to_string())
+            .expect("after_dl");
+        assert_eq!(after_dl[0].occurrence.status, OccurrenceStatus::Missed);
     }
 
     #[test]
