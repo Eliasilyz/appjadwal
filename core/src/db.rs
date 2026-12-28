@@ -6,7 +6,7 @@ use crate::models::{
     ScheduleException, ScheduleStatus, TargetSpec,
 };
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 1;
+pub const CURRENT_SCHEMA_VERSION: u32 = 2;
 
 pub struct Database {
     conn: Connection,
@@ -55,7 +55,35 @@ impl Database {
         if version < 1 {
             self.migrate_v1()?;
         }
+        if version < 2 {
+            self.migrate_v2()?;
+        }
 
+        Ok(())
+    }
+
+    fn migrate_v2(&self) -> CoreResult<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        let has_col: bool = {
+            let mut stmt = tx.prepare("PRAGMA table_info(occurrences)")?;
+            let names = stmt.query_map([], |row| row.get::<_, String>(1))?;
+            let mut found = false;
+            for name in names.flatten() {
+                if name == "completed_at_utc" {
+                    found = true;
+                    break;
+                }
+            }
+            found
+        };
+        if !has_col {
+            tx.execute_batch("ALTER TABLE occurrences ADD COLUMN completed_at_utc TEXT;")?;
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '2')",
+            [],
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -273,8 +301,9 @@ impl Database {
         self.conn.execute(
             "INSERT OR IGNORE INTO occurrences (
                 id, schedule_id, rule_version, start_utc, end_utc, logical_date,
-                status, recorded_value, note, rescheduled_from_utc, is_skipped_reason
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                status, recorded_value, note, rescheduled_from_utc, is_skipped_reason,
+                completed_at_utc
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
             params![
                 occ.id,
                 occ.schedule_id,
@@ -287,6 +316,7 @@ impl Database {
                 occ.note,
                 occ.rescheduled_from_utc,
                 occ.is_skipped_reason,
+                occ.completed_at_utc,
             ],
         )?;
         Ok(())
@@ -297,8 +327,9 @@ impl Database {
         self.conn.execute(
             "INSERT INTO occurrences (
                 id, schedule_id, rule_version, start_utc, end_utc, logical_date,
-                status, recorded_value, note, rescheduled_from_utc, is_skipped_reason
-            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)
+                status, recorded_value, note, rescheduled_from_utc, is_skipped_reason,
+                completed_at_utc
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
             ON CONFLICT(id) DO UPDATE SET
                 start_utc = excluded.start_utc,
                 end_utc = excluded.end_utc,
@@ -307,7 +338,8 @@ impl Database {
                 recorded_value = excluded.recorded_value,
                 note = excluded.note,
                 rescheduled_from_utc = excluded.rescheduled_from_utc,
-                is_skipped_reason = excluded.is_skipped_reason",
+                is_skipped_reason = excluded.is_skipped_reason,
+                completed_at_utc = excluded.completed_at_utc",
             params![
                 occ.id,
                 occ.schedule_id,
@@ -320,6 +352,7 @@ impl Database {
                 occ.note,
                 occ.rescheduled_from_utc,
                 occ.is_skipped_reason,
+                occ.completed_at_utc,
             ],
         )?;
         Ok(())
@@ -354,7 +387,8 @@ impl Database {
         self.conn
             .query_row(
                 "SELECT id, schedule_id, rule_version, start_utc, end_utc, logical_date,
-                        status, recorded_value, note, rescheduled_from_utc, is_skipped_reason
+                        status, recorded_value, note, rescheduled_from_utc, is_skipped_reason,
+                        completed_at_utc
                  FROM occurrences WHERE id = ?1",
                 params![id],
                 row_to_occurrence,
@@ -366,7 +400,8 @@ impl Database {
     pub fn list_occurrences_for_date(&self, logical_date: &str) -> CoreResult<Vec<Occurrence>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, schedule_id, rule_version, start_utc, end_utc, logical_date,
-                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason
+                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason,
+                    completed_at_utc
              FROM occurrences WHERE logical_date = ?1 ORDER BY start_utc ASC",
         )?;
         let rows = stmt.query_map(params![logical_date], row_to_occurrence)?;
@@ -384,7 +419,8 @@ impl Database {
     ) -> CoreResult<Vec<Occurrence>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, schedule_id, rule_version, start_utc, end_utc, logical_date,
-                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason
+                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason,
+                    completed_at_utc
              FROM occurrences
              WHERE logical_date >= ?1 AND logical_date <= ?2
              ORDER BY start_utc ASC",
@@ -400,7 +436,8 @@ impl Database {
     pub fn list_occurrences_for_schedule(&self, schedule_id: &str) -> CoreResult<Vec<Occurrence>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, schedule_id, rule_version, start_utc, end_utc, logical_date,
-                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason
+                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason,
+                    completed_at_utc
              FROM occurrences WHERE schedule_id = ?1 ORDER BY start_utc ASC",
         )?;
         let rows = stmt.query_map(params![schedule_id], row_to_occurrence)?;
@@ -414,7 +451,8 @@ impl Database {
     pub fn list_all_occurrences(&self) -> CoreResult<Vec<Occurrence>> {
         let mut stmt = self.conn.prepare(
             "SELECT id, schedule_id, rule_version, start_utc, end_utc, logical_date,
-                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason
+                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason,
+                    completed_at_utc
              FROM occurrences ORDER BY start_utc ASC",
         )?;
         let rows = stmt.query_map([], row_to_occurrence)?;
@@ -614,8 +652,9 @@ impl Database {
             tx.execute(
                 "INSERT INTO occurrences (
                     id, schedule_id, rule_version, start_utc, end_utc, logical_date,
-                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason
-                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+                    status, recorded_value, note, rescheduled_from_utc, is_skipped_reason,
+                    completed_at_utc
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
                 params![
                     o.id,
                     o.schedule_id,
@@ -628,6 +667,7 @@ impl Database {
                     o.note,
                     o.rescheduled_from_utc,
                     o.is_skipped_reason,
+                    o.completed_at_utc,
                 ],
             )?;
         }
@@ -723,6 +763,7 @@ fn row_to_occurrence(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoreResult<Occ
             note: row.get(8)?,
             rescheduled_from_utc: row.get(9)?,
             is_skipped_reason: row.get(10)?,
+            completed_at_utc: row.get(11)?,
         })
     })();
     Ok(parsed)

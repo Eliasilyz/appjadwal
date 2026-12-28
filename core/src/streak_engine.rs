@@ -226,6 +226,7 @@ mod tests {
             note: String::new(),
             rescheduled_from_utc: None,
             is_skipped_reason: None,
+            completed_at_utc: None,
         }
     }
 

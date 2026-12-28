@@ -641,6 +641,7 @@ pub fn generate_occurrences_in_range(
                     note: String::new(),
                     rescheduled_from_utc: None,
                     is_skipped_reason: None,
+                    completed_at_utc: None,
                 });
                 emitted_count = emitted_count.saturating_add(1);
             }

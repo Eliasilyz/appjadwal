@@ -232,6 +232,13 @@ impl CadenceCore {
                 }
                 let all_for_s = db.list_occurrences_for_schedule(&s.id)?;
                 let streak = streak_engine::compute_streak(s, &all_for_s);
+                let is_done_early = occ.status == OccurrenceStatus::Completed
+                    && match (&occ.completed_at_utc, parse_timestamp(&occ.start_utc)) {
+                        (Some(done_str), Ok(start_ts)) => parse_timestamp(done_str)
+                            .map(|done_ts| done_ts < start_ts)
+                            .unwrap_or(false),
+                        _ => false,
+                    };
                 items.push(TodayItem {
                     occurrence: occ,
                     schedule_name: s.name.clone(),
@@ -245,6 +252,7 @@ impl CadenceCore {
                     consistency_score: streak.consistency_score,
                     rule_summary: format_rule_summary(&s.rule),
                     chain_next_schedule_id: s.chain_next_schedule_id.clone(),
+                    is_done_early,
                 });
             }
         }
@@ -283,6 +291,12 @@ impl CadenceCore {
         occ.recorded_value = value;
         occ.note = note.clone();
         occ.is_skipped_reason = skip_reason;
+        occ.completed_at_utc = match status {
+            OccurrenceStatus::Completed | OccurrenceStatus::Partial => Some(timestamp_utc.clone()),
+            OccurrenceStatus::Pending | OccurrenceStatus::Skipped | OccurrenceStatus::Missed => {
+                None
+            }
+        };
         db.upsert_occurrence(&occ)?;
 
         let log = LogEntry {
@@ -365,16 +379,26 @@ impl CadenceCore {
         end_date: String,
         prev_start_date: String,
         prev_end_date: String,
+        fallback_tz: String,
     ) -> CoreResult<StatsSummary> {
         let db = self.db.lock()?;
         let settings = db.get_settings()?;
+        let tz = if !settings.default_timezone.trim().is_empty()
+            && settings.default_timezone.trim() != "UTC"
+        {
+            settings.default_timezone.clone()
+        } else if !fallback_tz.trim().is_empty() {
+            fallback_tz
+        } else {
+            "UTC".to_string()
+        };
         let cur = db.list_occurrences_in_date_range(&start_date, &end_date)?;
         let prev = db.list_occurrences_in_date_range(&prev_start_date, &prev_end_date)?;
         Ok(stats_engine::compute_stats_summary(
             &period_label,
             &cur,
             &prev,
-            &settings.default_timezone,
+            &tz,
         ))
     }
 
@@ -767,6 +791,68 @@ mod tests {
             .get_today_items("2026-01-03".to_string(), "2026-01-02T12:05:00Z".to_string())
             .expect("tomorrow");
         assert_eq!(tomorrow.len(), 1);
+    }
+
+    #[test]
+    fn completing_before_start_time_sets_is_done_early() {
+        let core = CadenceCore::open_in_memory().expect("db");
+        let night_habit = Schedule {
+            id: "night-1".to_string(),
+            name: "Night Reading".to_string(),
+            description: String::new(),
+            category: "Growth".to_string(),
+            icon: "menu_book".to_string(),
+            color_hex: "#4F46E5".to_string(),
+            target: TargetSpec::YesNo,
+            rule: RecurrenceRule {
+                pattern: RecurrencePattern::EveryNDays {
+                    interval_days: 1,
+                    at_time: TimeOfDay {
+                        hour: 23,
+                        minute: 0,
+                    },
+                },
+                timezone: "Asia/Jakarta".to_string(),
+                relative_to_last_completion: false,
+                grace_period_minutes: 60,
+                daily_success_threshold_pct: 80,
+                window_duration_minutes: 60,
+            },
+            reminders: Vec::new(),
+            start_date: "2026-12-28".to_string(),
+            end_date: None,
+            end_after_count: None,
+            priority: Priority::Medium,
+            status: ScheduleStatus::Active,
+            chain_next_schedule_id: None,
+            rule_version: 1,
+            created_at_utc: String::new(),
+            updated_at_utc: String::new(),
+        };
+        core.create_schedule(night_habit, "2026-12-28T02:00:00Z".to_string())
+            .expect("create");
+        let items = core
+            .get_today_items("2026-12-28".to_string(), "2026-12-28T02:03:00Z".to_string())
+            .expect("today");
+        assert_eq!(items.len(), 1);
+        assert!(!items[0].is_done_early);
+
+        // 09:03 WIB == 02:03 UTC (way before 23:00 WIB == 16:00 UTC)
+        core.record_occurrence(
+            items[0].occurrence.id.clone(),
+            OccurrenceStatus::Completed,
+            None,
+            String::new(),
+            "2026-12-28T02:03:00Z".to_string(),
+            7 * 3600,
+            None,
+        )
+        .expect("complete early");
+
+        let after = core
+            .get_today_items("2026-12-28".to_string(), "2026-12-28T02:03:00Z".to_string())
+            .expect("after");
+        assert!(after[0].is_done_early);
     }
 
     #[test]

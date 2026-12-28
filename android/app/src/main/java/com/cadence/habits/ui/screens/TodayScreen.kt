@@ -1,5 +1,6 @@
 package com.cadence.habits.ui.screens
 
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
@@ -12,12 +13,12 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
-import androidx.compose.material3.AssistChip
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -87,20 +88,22 @@ fun TodayScreen(
 
     LaunchedEffect(Unit) { refresh() }
 
-    fun markStatus(item: TodayItem, status: OccurrenceStatus, label: String) {
+    fun markStatus(item: TodayItem, status: OccurrenceStatus, label: String, showUndoSnackbar: Boolean = true) {
         val prevStatus = item.occurrence.status
         repository.recordOccurrence(item.occurrence.id, status)
             .onSuccess {
                 refresh()
-                scope.launch {
-                    val res = snackbarHostState.showSnackbar(
-                        message = label,
-                        actionLabel = context.getString(R.string.action_undo),
-                        duration = SnackbarDuration.Short
-                    )
-                    if (res == SnackbarResult.ActionPerformed) {
-                        repository.recordOccurrence(item.occurrence.id, prevStatus)
-                        refresh()
+                if (showUndoSnackbar) {
+                    scope.launch {
+                        val res = snackbarHostState.showSnackbar(
+                            message = label,
+                            actionLabel = context.getString(R.string.action_undo),
+                            duration = SnackbarDuration.Short
+                        )
+                        if (res == SnackbarResult.ActionPerformed) {
+                            repository.recordOccurrence(item.occurrence.id, prevStatus)
+                            refresh()
+                        }
                     }
                 }
             }
@@ -133,13 +136,16 @@ fun TodayScreen(
             Spacer(modifier = Modifier.height(6.dp))
             LinearProgressIndicator(
                 progress = { progress },
-                modifier = Modifier.fillMaxWidth()
+                modifier = Modifier.fillMaxWidth(),
+                gapSize = 0.dp,
+                drawStopIndicator = {}
             )
             Spacer(modifier = Modifier.height(10.dp))
 
             if (conflictCount > 0) {
                 Card(
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer),
+                    elevation = CardDefaults.cardElevation(defaultElevation = 0.dp),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Row(
@@ -147,7 +153,11 @@ fun TodayScreen(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Icon(Icons.Default.Warning, contentDescription = null, tint = MaterialTheme.colorScheme.error)
+                        Icon(
+                            Icons.Default.Warning,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error
+                        )
                         Text(
                             text = stringResource(R.string.today_conflict_warning, conflictCount),
                             color = MaterialTheme.colorScheme.onErrorContainer,
@@ -159,7 +169,11 @@ fun TodayScreen(
             }
 
             errorMessage?.let { msg ->
-                Text(msg, color = MaterialTheme.colorScheme.error, style = MaterialTheme.typography.bodySmall)
+                Text(
+                    msg,
+                    color = MaterialTheme.colorScheme.error,
+                    style = MaterialTheme.typography.bodySmall
+                )
                 Spacer(modifier = Modifier.height(8.dp))
             }
 
@@ -169,7 +183,10 @@ fun TodayScreen(
                     verticalArrangement = Arrangement.Center,
                     horizontalAlignment = Alignment.CenterHorizontally
                 ) {
-                    Text(stringResource(R.string.today_empty_title), style = MaterialTheme.typography.titleLarge)
+                    Text(
+                        stringResource(R.string.today_empty_title),
+                        style = MaterialTheme.typography.titleLarge
+                    )
                     Spacer(modifier = Modifier.height(4.dp))
                     Text(
                         stringResource(R.string.today_empty_subtitle),
@@ -225,6 +242,14 @@ fun TodayScreen(
                                             context.getString(R.string.today_marked_skipped, item.scheduleName)
                                         )
                                     },
+                                    onUndo = {
+                                        markStatus(
+                                            item,
+                                            OccurrenceStatus.PENDING,
+                                            "",
+                                            showUndoSnackbar = false
+                                        )
+                                    },
                                     onStartTimer = { timerItem = item }
                                 )
                             }
@@ -262,23 +287,36 @@ private fun TodayItemCard(
     onClick: () -> Unit,
     onDone: () -> Unit,
     onSkip: () -> Unit,
+    onUndo: () -> Unit,
     onStartTimer: () -> Unit
 ) {
     val isDone = item.occurrence.status == OccurrenceStatus.COMPLETED
     val isSkipped = item.occurrence.status == OccurrenceStatus.SKIPPED
+    val isFinished = isDone || isSkipped
 
+    val statusText = when {
+        item.isDoneEarly -> stringResource(R.string.today_done_early)
+        else -> item.occurrence.status.name.lowercase().replaceFirstChar { it.uppercase() }
+    }
+
+    // Use solid opaque surface colors with 0.dp elevation to avoid the inner shadow box artifact.
     Card(
         modifier = Modifier
             .fillMaxWidth()
             .clickable(onClick = onClick),
         colors = CardDefaults.cardColors(
             containerColor = when {
-                isDone -> MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                isSkipped -> MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f)
+                isDone -> MaterialTheme.colorScheme.primaryContainer
+                isSkipped -> MaterialTheme.colorScheme.surfaceVariant
                 else -> MaterialTheme.colorScheme.surface
             }
         ),
-        elevation = CardDefaults.cardElevation(defaultElevation = 1.dp)
+        border = if (!isFinished) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)
+        } else {
+            null
+        },
+        elevation = CardDefaults.cardElevation(defaultElevation = 0.dp)
     ) {
         Column(modifier = Modifier.padding(14.dp)) {
             Row(
@@ -308,41 +346,49 @@ private fun TodayItemCard(
                     }
                 }
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    if (item.target is TargetSpec.Duration) {
-                        IconButton(onClick = onStartTimer) {
-                            Icon(Icons.Default.Timer, contentDescription = stringResource(R.string.action_start_timer))
+                    if (isFinished) {
+                        IconButton(onClick = onUndo) {
+                            Icon(
+                                Icons.AutoMirrored.Filled.Undo,
+                                contentDescription = stringResource(R.string.action_undo),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
                         }
-                    }
-                    IconButton(onClick = onDone) {
-                        Icon(
-                            Icons.Default.Check,
-                            contentDescription = stringResource(R.string.action_done),
-                            tint = if (isDone) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant
-                        )
-                    }
-                    IconButton(onClick = onSkip) {
-                        Icon(
-                            Icons.Default.Close,
-                            contentDescription = stringResource(R.string.action_skip)
-                        )
+                    } else {
+                        if (item.target is TargetSpec.Duration) {
+                            IconButton(onClick = onStartTimer) {
+                                Icon(
+                                    Icons.Default.Timer,
+                                    contentDescription = stringResource(R.string.action_start_timer)
+                                )
+                            }
+                        }
+                        IconButton(onClick = onDone) {
+                            Icon(
+                                Icons.Default.Check,
+                                contentDescription = stringResource(R.string.action_done),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                        IconButton(onClick = onSkip) {
+                            Icon(
+                                Icons.Default.Close,
+                                contentDescription = stringResource(R.string.action_skip)
+                            )
+                        }
                     }
                 }
             }
-            Spacer(modifier = Modifier.height(6.dp))
-            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                AssistChip(
-                    onClick = onClick,
-                    label = { Text(stringResource(R.string.today_streak_badge, item.currentStreak.toInt())) }
-                )
-                AssistChip(
-                    onClick = onClick,
-                    label = { Text(stringResource(R.string.today_score_badge, item.consistencyScore)) }
-                )
-                AssistChip(
-                    onClick = onClick,
-                    label = { Text(item.occurrence.status.name.lowercase().replaceFirstChar { it.uppercase() }) }
-                )
-            }
+            Spacer(modifier = Modifier.height(8.dp))
+            Text(
+                text = "${stringResource(R.string.today_streak_badge, item.currentStreak.toInt())}  •  ${stringResource(R.string.today_score_badge, item.consistencyScore)}  •  $statusText",
+                style = MaterialTheme.typography.labelMedium,
+                color = if (isDone) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
+            )
         }
     }
 }

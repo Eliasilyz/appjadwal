@@ -281,6 +281,8 @@ pub struct Occurrence {
     pub note: String,
     pub rescheduled_from_utc: Option<String>,
     pub is_skipped_reason: Option<String>,
+    #[serde(default)]
+    pub completed_at_utc: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -343,6 +345,7 @@ pub struct TodayItem {
     pub consistency_score: f64,
     pub rule_summary: String,
     pub chain_next_schedule_id: Option<String>,
+    pub is_done_early: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
@@ -366,6 +369,8 @@ pub struct ConflictWarning {
 pub struct HeatmapDay {
     pub date: String,
     pub completed: u32,
+    pub missed: u32,
+    pub pending: u32,
     pub total: u32,
     /// 0.0..=1.0 completion ratio.
     pub ratio: f64,
@@ -396,10 +401,12 @@ pub struct StatsSummary {
     pub skipped_count: u32,
     pub missed_count: u32,
     pub completion_rate_pct: f64,
-    pub previous_period_rate_pct: f64,
-    pub delta_pct: f64,
+    pub previous_period_rate_pct: Option<f64>,
+    pub delta_pct: Option<f64>,
     pub best_hour: Option<u8>,
+    pub best_hour_samples: u32,
     pub best_weekday: Option<Weekday>,
+    pub best_weekday_samples: u32,
     pub by_hour: Vec<HourStat>,
     pub by_weekday: Vec<WeekdayStat>,
 }

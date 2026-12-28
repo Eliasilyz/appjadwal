@@ -46,6 +46,7 @@
     <string name="today_conflict_warning">%1$d overlapping schedule windows detected</string>
     <string name="today_streak_badge">%1$d streak</string>
     <string name="today_score_badge">Score %1$.0f</string>
+    <string name="today_done_early">Done early</string>
     <string name="today_marked_done">Completed %1$s</string>
     <string name="today_marked_skipped">Skipped %1$s</string>
 
@@ -95,12 +96,23 @@
     <!-- Calendar & Stats -->
     <string name="calendar_title">Calendar</string>
     <string name="calendar_heatmap_title">Consistency Heatmap</string>
+    <string name="calendar_legend_done">Done (100%)</string>
+    <string name="calendar_legend_partial">Partial</string>
+    <string name="calendar_legend_missed">Missed</string>
+    <string name="calendar_legend_upcoming">Upcoming</string>
+    <string name="calendar_legend_none">No schedule</string>
+    <string name="calendar_day_empty">No schedules for this day.</string>
+    <string name="calendar_prev_month">Previous month</string>
+    <string name="calendar_next_month">Next month</string>
     <string name="stats_title">Statistics</string>
     <string name="stats_completion_rate">Completion Rate</string>
     <string name="stats_vs_previous">vs previous period</string>
+    <string name="stats_no_previous_data">No previous data</string>
+    <string name="stats_not_enough_data">Not enough data</string>
     <string name="stats_best_hour">Most Consistent Hour</string>
     <string name="stats_best_day">Most Consistent Day</string>
     <string name="stats_by_weekday">By Weekday</string>
+    <string name="stats_empty_day">—</string>
 
     <!-- Templates -->
     <string name="templates_title">Templates</string>

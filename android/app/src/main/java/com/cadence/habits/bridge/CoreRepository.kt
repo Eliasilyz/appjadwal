@@ -131,7 +131,14 @@ class CoreRepository(context: Context) {
         prevStartDate: String,
         prevEndDate: String
     ): Result<StatsSummary> = runCore {
-        core.getStats(periodLabel, startDate, endDate, prevStartDate, prevEndDate)
+        core.getStats(
+            periodLabel,
+            startDate,
+            endDate,
+            prevStartDate,
+            prevEndDate,
+            systemTimezoneId()
+        )
     }
 
     fun detectConflicts(logicalDate: String = todayIso()): Result<List<ConflictWarning>> = runCore {

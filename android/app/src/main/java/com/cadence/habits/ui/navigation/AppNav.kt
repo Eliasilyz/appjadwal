@@ -80,7 +80,7 @@ fun AppNav(
         NavHost(
             navController = navController,
             startDestination = "today",
-            modifier = Modifier.padding(innerPadding)
+            modifier = Modifier.padding(bottom = innerPadding.calculateBottomPadding())
         ) {
             composable("today") {
                 TodayScreen(

@@ -3,14 +3,19 @@ use std::collections::BTreeMap;
 use crate::models::{
     HeatmapDay, HourStat, Occurrence, OccurrenceStatus, StatsSummary, Weekday, WeekdayStat,
 };
-use crate::schedule_engine::{parse_timestamp, resolve_timezone};
+use crate::schedule_engine::{parse_date, parse_timestamp, resolve_timezone};
+
+/// Minimum number of non-skipped, non-pending occurrences required before
+/// declaring a "Most Consistent Hour" or "Most Consistent Day".
+pub const MIN_SAMPLES_FOR_BEST: u32 = 3;
 
 pub fn compute_heatmap(
     occurrences: &[Occurrence],
     start_date: &str,
     end_date: &str,
 ) -> Vec<HeatmapDay> {
-    let mut map: BTreeMap<String, (u32, u32)> = BTreeMap::new();
+    // (completed, missed, pending, total)
+    let mut map: BTreeMap<String, (u32, u32, u32, u32)> = BTreeMap::new();
     for occ in occurrences {
         if occ.logical_date.as_str() < start_date || occ.logical_date.as_str() > end_date {
             continue;
@@ -18,14 +23,17 @@ pub fn compute_heatmap(
         if occ.status == OccurrenceStatus::Skipped {
             continue;
         }
-        let entry = map.entry(occ.logical_date.clone()).or_insert((0, 0));
-        entry.1 += 1;
-        if occ.status == OccurrenceStatus::Completed {
-            entry.0 += 1;
+        let entry = map.entry(occ.logical_date.clone()).or_insert((0, 0, 0, 0));
+        entry.3 += 1;
+        match occ.status {
+            OccurrenceStatus::Completed => entry.0 += 1,
+            OccurrenceStatus::Missed => entry.1 += 1,
+            OccurrenceStatus::Pending | OccurrenceStatus::Partial => entry.2 += 1,
+            OccurrenceStatus::Skipped => {}
         }
     }
     map.into_iter()
-        .map(|(date, (completed, total))| {
+        .map(|(date, (completed, missed, pending, total))| {
             let ratio = if total == 0 {
                 0.0
             } else {
@@ -34,6 +42,8 @@ pub fn compute_heatmap(
             HeatmapDay {
                 date,
                 completed,
+                missed,
+                pending,
                 total,
                 ratio,
             }
@@ -69,17 +79,31 @@ pub fn compute_stats_summary(
             continue;
         }
 
+        let is_completed = occ.status == OccurrenceStatus::Completed;
+
+        // Bucket hour using local timezone conversion from start_utc.
         if let Ok(ts) = parse_timestamp(&occ.start_utc) {
             let z = ts.to_zoned(tz.clone());
             let h = usize::try_from(z.hour().max(0)).unwrap_or(0).min(23);
             hour_buckets[h].1 += 1;
-            if occ.status == OccurrenceStatus::Completed {
+            if is_completed {
                 hour_buckets[h].0 += 1;
             }
-            let wd = Weekday::from_jiff(z.weekday());
+        }
+
+        // Bucket weekday using logical_date (already in local TZ respecting day_start_hour).
+        let weekday_opt = parse_date(&occ.logical_date)
+            .ok()
+            .map(|d| Weekday::from_jiff(d.weekday()))
+            .or_else(|| {
+                parse_timestamp(&occ.start_utc)
+                    .ok()
+                    .map(|ts| Weekday::from_jiff(ts.to_zoned(tz.clone()).weekday()))
+            });
+        if let Some(wd) = weekday_opt {
             let wd_idx = usize::from(wd.to_one_based_number() - 1);
             weekday_buckets[wd_idx].1 += 1;
-            if occ.status == OccurrenceStatus::Completed {
+            if is_completed {
                 weekday_buckets[wd_idx].0 += 1;
             }
         }
@@ -105,12 +129,15 @@ pub fn compute_stats_summary(
             )
         })
         .count() as u32;
-    let previous_period_rate_pct = if prev_denom == 0 {
-        0.0
+    let (previous_period_rate_pct, delta_pct) = if prev_denom == 0 {
+        (None, None)
     } else {
-        round1((f64::from(prev_completed) / f64::from(prev_denom)) * 100.0)
+        let prev_rate = round1((f64::from(prev_completed) / f64::from(prev_denom)) * 100.0);
+        (
+            Some(prev_rate),
+            Some(round1(completion_rate_pct - prev_rate)),
+        )
     };
-    let delta_pct = round1(completion_rate_pct - previous_period_rate_pct);
 
     let mut by_hour = Vec::with_capacity(24);
     let mut best_hour: Option<(u8, f64, u32)> = None;
@@ -120,7 +147,7 @@ pub fn compute_stats_summary(
         } else {
             round1((f64::from(*c) / f64::from(*t)) * 100.0)
         };
-        if *t > 0 {
+        if *t >= MIN_SAMPLES_FOR_BEST {
             match best_hour {
                 None => best_hour = Some((u8::try_from(h).unwrap_or(0), rate, *t)),
                 Some((_, best_r, best_t))
@@ -157,7 +184,7 @@ pub fn compute_stats_summary(
         } else {
             round1((f64::from(c) / f64::from(t)) * 100.0)
         };
-        if t > 0 {
+        if t >= MIN_SAMPLES_FOR_BEST {
             match best_weekday {
                 None => best_weekday = Some((*wd, rate, t)),
                 Some((_, best_r, best_t))
@@ -187,7 +214,9 @@ pub fn compute_stats_summary(
         previous_period_rate_pct,
         delta_pct,
         best_hour: best_hour.map(|(h, _, _)| h),
+        best_hour_samples: best_hour.map(|(_, _, n)| n).unwrap_or(0),
         best_weekday: best_weekday.map(|(w, _, _)| w),
+        best_weekday_samples: best_weekday.map(|(_, _, n)| n).unwrap_or(0),
         by_hour,
         by_weekday,
     }
@@ -195,4 +224,171 @@ pub fn compute_stats_summary(
 
 fn round1(v: f64) -> f64 {
     (v * 10.0).round() / 10.0
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn make_occ(
+        id: &str,
+        start_utc: &str,
+        logical_date: &str,
+        status: OccurrenceStatus,
+    ) -> Occurrence {
+        Occurrence {
+            id: id.to_string(),
+            schedule_id: "s1".to_string(),
+            rule_version: 1,
+            start_utc: start_utc.to_string(),
+            end_utc: start_utc.to_string(),
+            logical_date: logical_date.to_string(),
+            status,
+            recorded_value: None,
+            note: String::new(),
+            rescheduled_from_utc: None,
+            is_skipped_reason: None,
+            completed_at_utc: None,
+        }
+    }
+
+    #[test]
+    fn most_consistent_hour_converts_utc_to_local_timezone() {
+        // 16:00 UTC == 23:00 WIB (Asia/Jakarta, UTC+7)
+        let occs = vec![
+            make_occ(
+                "1",
+                "2026-12-21T16:00:00Z",
+                "2026-12-21",
+                OccurrenceStatus::Completed,
+            ),
+            make_occ(
+                "2",
+                "2026-12-22T16:00:00Z",
+                "2026-12-22",
+                OccurrenceStatus::Completed,
+            ),
+            make_occ(
+                "3",
+                "2026-12-23T16:00:00Z",
+                "2026-12-23",
+                OccurrenceStatus::Completed,
+            ),
+        ];
+        let stats = compute_stats_summary("Last 30 days", &occs, &[], "Asia/Jakarta");
+        assert_eq!(stats.best_hour, Some(23));
+        assert_eq!(stats.best_hour_samples, 3);
+        assert_eq!(stats.by_hour[23].completed, 3);
+        assert_eq!(stats.by_hour[16].total, 0);
+    }
+
+    #[test]
+    fn previous_period_empty_returns_none_delta() {
+        let cur = vec![
+            make_occ(
+                "1",
+                "2026-12-21T08:00:00Z",
+                "2026-12-21",
+                OccurrenceStatus::Completed,
+            ),
+            make_occ(
+                "2",
+                "2026-12-22T08:00:00Z",
+                "2026-12-22",
+                OccurrenceStatus::Completed,
+            ),
+            make_occ(
+                "3",
+                "2026-12-23T08:00:00Z",
+                "2026-12-23",
+                OccurrenceStatus::Completed,
+            ),
+            make_occ(
+                "4",
+                "2026-12-24T08:00:00Z",
+                "2026-12-24",
+                OccurrenceStatus::Missed,
+            ),
+        ];
+        let stats = compute_stats_summary("Last 30 days", &cur, &[], "UTC");
+        assert_eq!(stats.completion_rate_pct, 75.0);
+        assert_eq!(stats.previous_period_rate_pct, None);
+        assert_eq!(stats.delta_pct, None);
+    }
+
+    #[test]
+    fn best_hour_and_day_require_at_least_3_samples() {
+        let occs = vec![
+            make_occ(
+                "1",
+                "2026-12-21T09:00:00Z",
+                "2026-12-21",
+                OccurrenceStatus::Completed,
+            ),
+            make_occ(
+                "2",
+                "2026-12-22T09:00:00Z",
+                "2026-12-22",
+                OccurrenceStatus::Completed,
+            ),
+        ];
+        let stats = compute_stats_summary("Last 30 days", &occs, &[], "UTC");
+        assert_eq!(stats.best_hour, None);
+        assert_eq!(stats.best_weekday, None);
+
+        // Weekday with 0 scheduled occurrences remains total = 0
+        let sunday = stats
+            .by_weekday
+            .iter()
+            .find(|w| w.weekday == Weekday::Sunday)
+            .expect("sunday stat");
+        assert_eq!(sunday.total, 0);
+    }
+
+    #[test]
+    fn heatmap_tracks_missed_pending_and_equal_ratio_for_1_of_1_and_2_of_2() {
+        let occs = vec![
+            make_occ(
+                "a",
+                "2026-12-20T08:00:00Z",
+                "2026-12-20",
+                OccurrenceStatus::Completed,
+            ),
+            make_occ(
+                "b1",
+                "2026-12-21T08:00:00Z",
+                "2026-12-21",
+                OccurrenceStatus::Completed,
+            ),
+            make_occ(
+                "b2",
+                "2026-12-21T18:00:00Z",
+                "2026-12-21",
+                OccurrenceStatus::Completed,
+            ),
+            make_occ(
+                "c",
+                "2026-12-22T08:00:00Z",
+                "2026-12-22",
+                OccurrenceStatus::Missed,
+            ),
+            make_occ(
+                "d",
+                "2026-12-29T08:00:00Z",
+                "2026-12-29",
+                OccurrenceStatus::Pending,
+            ),
+        ];
+        let hm = compute_heatmap(&occs, "2026-12-20", "2026-12-30");
+        let d20 = hm.iter().find(|d| d.date == "2026-12-20").expect("d20");
+        let d21 = hm.iter().find(|d| d.date == "2026-12-21").expect("d21");
+        let d22 = hm.iter().find(|d| d.date == "2026-12-22").expect("d22");
+        let d29 = hm.iter().find(|d| d.date == "2026-12-29").expect("d29");
+
+        assert!((d20.ratio - 1.0).abs() < f64::EPSILON);
+        assert!((d21.ratio - 1.0).abs() < f64::EPSILON);
+        assert!((d20.ratio - d21.ratio).abs() < f64::EPSILON);
+        assert_eq!(d22.missed, 1);
+        assert_eq!(d29.pending, 1);
+    }
 }
