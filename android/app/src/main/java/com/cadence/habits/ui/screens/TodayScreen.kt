@@ -17,6 +17,7 @@ import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.FitnessCenter
 import androidx.compose.material.icons.filled.Timer
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Card
@@ -64,21 +65,30 @@ import kotlinx.coroutines.launch
 fun TodayScreen(
     repository: CoreRepository,
     onAddClick: () -> Unit,
-    onItemClick: (String) -> Unit
+    onItemClick: (String) -> Unit,
+    onOpenWorkout: (String, String) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val snackbarHostState = remember { SnackbarHostState() }
 
     var items by remember { mutableStateOf<List<TodayItem>>(emptyList()) }
+    var workoutScheduleIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var conflictCount by remember { mutableStateOf(0) }
     var errorMessage by remember { mutableStateOf<String?>(null) }
     var timerItem by remember { mutableStateOf<TodayItem?>(null) }
 
     fun refresh() {
         repository.getTodayItems()
-            .onSuccess {
-                items = it
+            .onSuccess { list ->
+                items = list
+                workoutScheduleIds = list
+                    .map { it.occurrence.scheduleId }
+                    .distinct()
+                    .filter { sid ->
+                        repository.listWorkoutExercises(sid).getOrElse { emptyList() }.isNotEmpty()
+                    }
+                    .toSet()
                 errorMessage = null
             }
             .onFailure { errorMessage = it.message }
@@ -227,7 +237,11 @@ fun TodayScreen(
                             content = {
                                 TodayItemCard(
                                     item = item,
+                                    hasWorkoutExercises = item.occurrence.scheduleId in workoutScheduleIds,
                                     onClick = { onItemClick(item.occurrence.scheduleId) },
+                                    onOpenWorkout = {
+                                        onOpenWorkout(item.occurrence.id, item.occurrence.scheduleId)
+                                    },
                                     onDone = {
                                         markStatus(
                                             item,
@@ -284,7 +298,9 @@ fun TodayScreen(
 @Composable
 private fun TodayItemCard(
     item: TodayItem,
+    hasWorkoutExercises: Boolean,
     onClick: () -> Unit,
+    onOpenWorkout: () -> Unit,
     onDone: () -> Unit,
     onSkip: () -> Unit,
     onUndo: () -> Unit,
@@ -355,6 +371,15 @@ private fun TodayItemCard(
                             )
                         }
                     } else {
+                        if (hasWorkoutExercises) {
+                            IconButton(onClick = onOpenWorkout) {
+                                Icon(
+                                    Icons.Default.FitnessCenter,
+                                    contentDescription = stringResource(R.string.workout_open_session),
+                                    tint = MaterialTheme.colorScheme.primary
+                                )
+                            }
+                        }
                         if (item.target is TargetSpec.Duration) {
                             IconButton(onClick = onStartTimer) {
                                 Icon(

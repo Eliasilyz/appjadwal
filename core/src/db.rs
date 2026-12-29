@@ -2,11 +2,12 @@ use rusqlite::{params, Connection, OptionalExtension};
 
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    AppSettings, LogEntry, Occurrence, OccurrenceStatus, Priority, RecurrenceRule, Schedule,
-    ScheduleException, ScheduleStatus, TargetSpec,
+    ActiveRestTimer, AppSettings, ExerciseMetric, LogEntry, Occurrence, OccurrenceStatus, Priority,
+    RecurrenceRule, Schedule, ScheduleException, ScheduleStatus, TargetSpec, WorkoutExercise,
+    WorkoutSetLog,
 };
 
-pub const CURRENT_SCHEMA_VERSION: u32 = 2;
+pub const CURRENT_SCHEMA_VERSION: u32 = 3;
 
 pub struct Database {
     conn: Connection,
@@ -58,7 +59,65 @@ impl Database {
         if version < 2 {
             self.migrate_v2()?;
         }
+        if version < 3 {
+            self.migrate_v3()?;
+        }
 
+        Ok(())
+    }
+
+    fn migrate_v3(&self) -> CoreResult<()> {
+        let tx = self.conn.unchecked_transaction()?;
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS workout_exercises (
+                id TEXT PRIMARY KEY NOT NULL,
+                schedule_id TEXT NOT NULL,
+                name TEXT NOT NULL,
+                sort_order INTEGER NOT NULL DEFAULT 0,
+                metric TEXT NOT NULL,
+                target_sets INTEGER NOT NULL DEFAULT 3,
+                target_value INTEGER NOT NULL DEFAULT 10,
+                rest_seconds INTEGER NOT NULL DEFAULT 60,
+                progression_enabled INTEGER NOT NULL DEFAULT 0,
+                progression_start INTEGER NOT NULL DEFAULT 0,
+                progression_max INTEGER NOT NULL DEFAULT 0,
+                progression_step INTEGER NOT NULL DEFAULT 1,
+                FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_workout_ex_schedule ON workout_exercises(schedule_id, sort_order);
+
+            CREATE TABLE IF NOT EXISTS workout_set_logs (
+                id TEXT PRIMARY KEY NOT NULL,
+                occurrence_id TEXT NOT NULL,
+                schedule_id TEXT NOT NULL,
+                exercise_id TEXT NOT NULL,
+                set_number INTEGER NOT NULL,
+                actual_value INTEGER NOT NULL,
+                target_value INTEGER NOT NULL,
+                recorded_at_utc TEXT NOT NULL,
+                UNIQUE(occurrence_id, exercise_id, set_number),
+                FOREIGN KEY (occurrence_id) REFERENCES occurrences(id) ON DELETE CASCADE,
+                FOREIGN KEY (schedule_id) REFERENCES schedules(id) ON DELETE CASCADE,
+                FOREIGN KEY (exercise_id) REFERENCES workout_exercises(id) ON DELETE CASCADE
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_workout_logs_occ ON workout_set_logs(occurrence_id);
+            CREATE INDEX IF NOT EXISTS idx_workout_logs_ex_ts ON workout_set_logs(exercise_id, recorded_at_utc);
+
+            CREATE TABLE IF NOT EXISTS active_rest_timer (
+                id INTEGER PRIMARY KEY CHECK (id = 1),
+                occurrence_id TEXT NOT NULL,
+                exercise_id TEXT NOT NULL,
+                exercise_name TEXT NOT NULL,
+                set_number INTEGER NOT NULL,
+                duration_seconds INTEGER NOT NULL,
+                end_epoch_ms INTEGER NOT NULL
+            );
+
+            INSERT OR REPLACE INTO schema_meta (key, value) VALUES ('schema_version', '3');",
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -593,6 +652,7 @@ impl Database {
         Ok(out)
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn replace_all_from_backup(
         &self,
         settings: &AppSettings,
@@ -600,10 +660,15 @@ impl Database {
         occurrences: &[Occurrence],
         logs: &[LogEntry],
         exceptions: &[ScheduleException],
+        workout_exercises: &[WorkoutExercise],
+        workout_set_logs: &[WorkoutSetLog],
     ) -> CoreResult<()> {
         let tx = self.conn.unchecked_transaction()?;
         tx.execute_batch(
-            "DELETE FROM logs;
+            "DELETE FROM workout_set_logs;
+             DELETE FROM workout_exercises;
+             DELETE FROM active_rest_timer;
+             DELETE FROM logs;
              DELETE FROM occurrences;
              DELETE FROM exceptions;
              DELETE FROM schedules;",
@@ -705,7 +770,280 @@ impl Database {
             )?;
         }
 
+        for we in workout_exercises {
+            tx.execute(
+                "INSERT INTO workout_exercises (
+                    id, schedule_id, name, sort_order, metric, target_sets, target_value,
+                    rest_seconds, progression_enabled, progression_start, progression_max,
+                    progression_step
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+                params![
+                    we.id,
+                    we.schedule_id,
+                    we.name,
+                    we.sort_order,
+                    serde_json::to_string(&we.metric)?,
+                    we.target_sets,
+                    we.target_value,
+                    we.rest_seconds,
+                    i32::from(we.progression_enabled),
+                    we.progression_start,
+                    we.progression_max,
+                    we.progression_step,
+                ],
+            )?;
+        }
+
+        for wl in workout_set_logs {
+            tx.execute(
+                "INSERT INTO workout_set_logs (
+                    id, occurrence_id, schedule_id, exercise_id, set_number,
+                    actual_value, target_value, recorded_at_utc
+                ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                params![
+                    wl.id,
+                    wl.occurrence_id,
+                    wl.schedule_id,
+                    wl.exercise_id,
+                    wl.set_number,
+                    wl.actual_value,
+                    wl.target_value,
+                    wl.recorded_at_utc,
+                ],
+            )?;
+        }
+
         tx.commit()?;
+        Ok(())
+    }
+
+    pub fn upsert_workout_exercise(&self, ex: &WorkoutExercise) -> CoreResult<()> {
+        let metric = serde_json::to_string(&ex.metric)?;
+        self.conn.execute(
+            "INSERT INTO workout_exercises (
+                id, schedule_id, name, sort_order, metric, target_sets, target_value,
+                rest_seconds, progression_enabled, progression_start, progression_max,
+                progression_step
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+            ON CONFLICT(id) DO UPDATE SET
+                name = excluded.name,
+                sort_order = excluded.sort_order,
+                metric = excluded.metric,
+                target_sets = excluded.target_sets,
+                target_value = excluded.target_value,
+                rest_seconds = excluded.rest_seconds,
+                progression_enabled = excluded.progression_enabled,
+                progression_start = excluded.progression_start,
+                progression_max = excluded.progression_max,
+                progression_step = excluded.progression_step",
+            params![
+                ex.id,
+                ex.schedule_id,
+                ex.name,
+                ex.sort_order,
+                metric,
+                ex.target_sets,
+                ex.target_value,
+                ex.rest_seconds,
+                i32::from(ex.progression_enabled),
+                ex.progression_start,
+                ex.progression_max,
+                ex.progression_step,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_workout_exercises_for_schedule(
+        &self,
+        schedule_id: &str,
+    ) -> CoreResult<Vec<WorkoutExercise>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, schedule_id, name, sort_order, metric, target_sets, target_value,
+                    rest_seconds, progression_enabled, progression_start, progression_max,
+                    progression_step
+             FROM workout_exercises
+             WHERE schedule_id = ?1
+             ORDER BY sort_order ASC, name ASC",
+        )?;
+        let rows = stmt.query_map(params![schedule_id], row_to_workout_exercise)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r??);
+        }
+        Ok(out)
+    }
+
+    pub fn list_all_workout_exercises(&self) -> CoreResult<Vec<WorkoutExercise>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, schedule_id, name, sort_order, metric, target_sets, target_value,
+                    rest_seconds, progression_enabled, progression_start, progression_max,
+                    progression_step
+             FROM workout_exercises
+             ORDER BY schedule_id ASC, sort_order ASC, name ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_workout_exercise)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r??);
+        }
+        Ok(out)
+    }
+
+    pub fn delete_workout_exercise(&self, exercise_id: &str) -> CoreResult<()> {
+        self.conn.execute(
+            "DELETE FROM workout_exercises WHERE id = ?1",
+            params![exercise_id],
+        )?;
+        Ok(())
+    }
+
+    pub fn upsert_workout_set_log(&self, log: &WorkoutSetLog) -> CoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO workout_set_logs (
+                id, occurrence_id, schedule_id, exercise_id, set_number,
+                actual_value, target_value, recorded_at_utc
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
+            ON CONFLICT(occurrence_id, exercise_id, set_number) DO UPDATE SET
+                actual_value = excluded.actual_value,
+                target_value = excluded.target_value,
+                recorded_at_utc = excluded.recorded_at_utc",
+            params![
+                log.id,
+                log.occurrence_id,
+                log.schedule_id,
+                log.exercise_id,
+                log.set_number,
+                log.actual_value,
+                log.target_value,
+                log.recorded_at_utc,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn list_workout_set_logs_for_occurrence(
+        &self,
+        occurrence_id: &str,
+    ) -> CoreResult<Vec<WorkoutSetLog>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, occurrence_id, schedule_id, exercise_id, set_number,
+                    actual_value, target_value, recorded_at_utc
+             FROM workout_set_logs
+             WHERE occurrence_id = ?1
+             ORDER BY exercise_id ASC, set_number ASC",
+        )?;
+        let rows = stmt.query_map(params![occurrence_id], row_to_workout_set_log)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_last_session_logs_for_exercise(
+        &self,
+        exercise_id: &str,
+        exclude_occurrence_id: &str,
+    ) -> CoreResult<Vec<WorkoutSetLog>> {
+        let prev_occ_id: Option<String> = self
+            .conn
+            .query_row(
+                "SELECT l.occurrence_id
+                 FROM workout_set_logs l
+                 JOIN occurrences o ON o.id = l.occurrence_id
+                 WHERE l.exercise_id = ?1 AND l.occurrence_id != ?2
+                 ORDER BY o.start_utc DESC, l.recorded_at_utc DESC
+                 LIMIT 1",
+                params![exercise_id, exclude_occurrence_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+
+        let Some(occ_id) = prev_occ_id else {
+            return Ok(Vec::new());
+        };
+
+        let mut stmt = self.conn.prepare(
+            "SELECT id, occurrence_id, schedule_id, exercise_id, set_number,
+                    actual_value, target_value, recorded_at_utc
+             FROM workout_set_logs
+             WHERE occurrence_id = ?1 AND exercise_id = ?2
+             ORDER BY set_number ASC",
+        )?;
+        let rows = stmt.query_map(params![occ_id, exercise_id], row_to_workout_set_log)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn list_all_workout_set_logs(&self) -> CoreResult<Vec<WorkoutSetLog>> {
+        let mut stmt = self.conn.prepare(
+            "SELECT id, occurrence_id, schedule_id, exercise_id, set_number,
+                    actual_value, target_value, recorded_at_utc
+             FROM workout_set_logs
+             ORDER BY recorded_at_utc ASC, set_number ASC",
+        )?;
+        let rows = stmt.query_map([], row_to_workout_set_log)?;
+        let mut out = Vec::new();
+        for r in rows {
+            out.push(r?);
+        }
+        Ok(out)
+    }
+
+    pub fn save_active_rest_timer(&self, timer: &ActiveRestTimer) -> CoreResult<()> {
+        self.conn.execute(
+            "INSERT INTO active_rest_timer (
+                id, occurrence_id, exercise_id, exercise_name, set_number,
+                duration_seconds, end_epoch_ms
+            ) VALUES (1, ?1, ?2, ?3, ?4, ?5, ?6)
+            ON CONFLICT(id) DO UPDATE SET
+                occurrence_id = excluded.occurrence_id,
+                exercise_id = excluded.exercise_id,
+                exercise_name = excluded.exercise_name,
+                set_number = excluded.set_number,
+                duration_seconds = excluded.duration_seconds,
+                end_epoch_ms = excluded.end_epoch_ms",
+            params![
+                timer.occurrence_id,
+                timer.exercise_id,
+                timer.exercise_name,
+                timer.set_number,
+                timer.duration_seconds,
+                timer.end_epoch_ms,
+            ],
+        )?;
+        Ok(())
+    }
+
+    pub fn get_active_rest_timer(&self) -> CoreResult<Option<ActiveRestTimer>> {
+        self.conn
+            .query_row(
+                "SELECT occurrence_id, exercise_id, exercise_name, set_number,
+                        duration_seconds, end_epoch_ms
+                 FROM active_rest_timer WHERE id = 1",
+                [],
+                |row| {
+                    Ok(ActiveRestTimer {
+                        occurrence_id: row.get(0)?,
+                        exercise_id: row.get(1)?,
+                        exercise_name: row.get(2)?,
+                        set_number: row.get(3)?,
+                        duration_seconds: row.get(4)?,
+                        end_epoch_ms: row.get(5)?,
+                    })
+                },
+            )
+            .optional()
+            .map_err(CoreError::from)
+    }
+
+    pub fn clear_active_rest_timer(&self) -> CoreResult<()> {
+        self.conn
+            .execute("DELETE FROM active_rest_timer WHERE id = 1", [])?;
         Ok(())
     }
 }
@@ -767,4 +1105,42 @@ fn row_to_occurrence(row: &rusqlite::Row<'_>) -> rusqlite::Result<CoreResult<Occ
         })
     })();
     Ok(parsed)
+}
+
+fn row_to_workout_exercise(
+    row: &rusqlite::Row<'_>,
+) -> rusqlite::Result<CoreResult<WorkoutExercise>> {
+    let metric_json: String = row.get(4)?;
+    let prog_enabled: i32 = row.get(8)?;
+    let parsed = (|| -> CoreResult<WorkoutExercise> {
+        let metric: ExerciseMetric = serde_json::from_str(&metric_json)?;
+        Ok(WorkoutExercise {
+            id: row.get(0)?,
+            schedule_id: row.get(1)?,
+            name: row.get(2)?,
+            sort_order: row.get(3)?,
+            metric,
+            target_sets: row.get(5)?,
+            target_value: row.get(6)?,
+            rest_seconds: row.get(7)?,
+            progression_enabled: prog_enabled != 0,
+            progression_start: row.get(9)?,
+            progression_max: row.get(10)?,
+            progression_step: row.get(11)?,
+        })
+    })();
+    Ok(parsed)
+}
+
+fn row_to_workout_set_log(row: &rusqlite::Row<'_>) -> rusqlite::Result<WorkoutSetLog> {
+    Ok(WorkoutSetLog {
+        id: row.get(0)?,
+        occurrence_id: row.get(1)?,
+        schedule_id: row.get(2)?,
+        exercise_id: row.get(3)?,
+        set_number: row.get(4)?,
+        actual_value: row.get(5)?,
+        target_value: row.get(6)?,
+        recorded_at_utc: row.get(7)?,
+    })
 }

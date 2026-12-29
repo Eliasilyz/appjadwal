@@ -6,10 +6,52 @@ import android.content.Context
 import android.content.Intent
 import android.os.Build
 import com.cadence.habits.bridge.CoreRepository
+import com.cadence.habits.core.ActiveRestTimer
 import com.cadence.habits.core.UpcomingAlarm
 
 object AlarmScheduler {
     private const val MAX_SCHEDULED_ALARMS = 12u
+    private const val REST_TIMER_REQUEST_CODE = 9001
+
+    fun scheduleRestTimer(context: Context, timer: ActiveRestTimer, scheduleId: String?) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, RestTimerReceiver::class.java).apply {
+            putExtra(NotificationHelper.EXTRA_EXERCISE_NAME, timer.exerciseName)
+            putExtra(NotificationHelper.EXTRA_SET_NUMBER, timer.setNumber.toInt())
+            putExtra(NotificationHelper.EXTRA_OCCURRENCE_ID, timer.occurrenceId)
+            scheduleId?.let { putExtra(NotificationHelper.EXTRA_SCHEDULE_ID, it) }
+        }
+        val pi = PendingIntent.getBroadcast(
+            context,
+            REST_TIMER_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (canScheduleExact(context)) {
+            try {
+                am.setExactAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timer.endEpochMs, pi)
+            } catch (_: SecurityException) {
+                am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timer.endEpochMs, pi)
+            }
+        } else {
+            am.setAndAllowWhileIdle(AlarmManager.RTC_WAKEUP, timer.endEpochMs, pi)
+        }
+    }
+
+    fun cancelRestTimer(context: Context) {
+        val am = context.getSystemService(Context.ALARM_SERVICE) as AlarmManager
+        val intent = Intent(context, RestTimerReceiver::class.java)
+        val existing = PendingIntent.getBroadcast(
+            context,
+            REST_TIMER_REQUEST_CODE,
+            intent,
+            PendingIntent.FLAG_NO_CREATE or PendingIntent.FLAG_IMMUTABLE
+        )
+        if (existing != null) {
+            am.cancel(existing)
+            existing.cancel()
+        }
+    }
 
     fun canScheduleExact(context: Context): Boolean {
         if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true

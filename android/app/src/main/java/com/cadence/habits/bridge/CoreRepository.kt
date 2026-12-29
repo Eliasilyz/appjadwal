@@ -1,6 +1,7 @@
 package com.cadence.habits.bridge
 
 import android.content.Context
+import com.cadence.habits.core.ActiveRestTimer
 import com.cadence.habits.core.AppSettings
 import com.cadence.habits.core.CadenceCore
 import com.cadence.habits.core.ConflictWarning
@@ -8,6 +9,7 @@ import com.cadence.habits.core.CoreException
 import com.cadence.habits.core.HeatmapDay
 import com.cadence.habits.core.Occurrence
 import com.cadence.habits.core.OccurrenceStatus
+import com.cadence.habits.core.RecordWorkoutSetResult
 import com.cadence.habits.core.Schedule
 import com.cadence.habits.core.ScheduleException
 import com.cadence.habits.core.SchedulePreview
@@ -17,6 +19,9 @@ import com.cadence.habits.core.StreakInfo
 import com.cadence.habits.core.TemplateInfo
 import com.cadence.habits.core.TodayItem
 import com.cadence.habits.core.UpcomingAlarm
+import com.cadence.habits.core.WorkoutExercise
+import com.cadence.habits.core.WorkoutSessionState
+import com.cadence.habits.core.computeRestRemainingSeconds
 import com.cadence.habits.core.healthCheck
 import com.cadence.habits.core.previewScheduleRule
 import java.time.Instant
@@ -36,6 +41,8 @@ class CoreRepository(context: Context) {
     private val core: CadenceCore = CadenceCore.open(dbPath)
 
     fun nowUtcIso(): String = Instant.now().toString()
+
+    fun nowEpochMs(): Long = System.currentTimeMillis()
 
     fun todayIso(): String = LocalDate.now().toString()
 
@@ -168,6 +175,56 @@ class CoreRepository(context: Context) {
     fun exportCsv(): Result<String> = runCore {
         core.exportCsv()
     }
+
+    fun saveWorkoutExercise(exercise: WorkoutExercise): Result<WorkoutExercise> = runCore {
+        core.saveWorkoutExercise(exercise)
+    }
+
+    fun listWorkoutExercises(scheduleId: String): Result<List<WorkoutExercise>> = runCore {
+        core.listWorkoutExercises(scheduleId)
+    }
+
+    fun deleteWorkoutExercise(exerciseId: String): Result<Unit> = runCore {
+        core.deleteWorkoutExercise(exerciseId)
+    }
+
+    fun getWorkoutSession(occurrenceId: String): Result<WorkoutSessionState> = runCore {
+        core.getWorkoutSession(occurrenceId, nowEpochMs())
+    }
+
+    fun recordWorkoutSet(
+        occurrenceId: String,
+        exerciseId: String,
+        setNumber: UInt,
+        actualValue: UInt,
+        targetValue: UInt
+    ): Result<RecordWorkoutSetResult> = runCore {
+        core.recordWorkoutSet(
+            occurrenceId = occurrenceId,
+            exerciseId = exerciseId,
+            setNumber = setNumber,
+            actualValue = actualValue,
+            targetValue = targetValue,
+            timestampUtc = nowUtcIso(),
+            tzOffsetSeconds = currentOffsetSeconds(),
+            nowEpochMs = nowEpochMs()
+        )
+    }
+
+    fun getActiveRestTimer(): Result<ActiveRestTimer?> = runCore {
+        core.getActiveRestTimer(nowEpochMs())
+    }
+
+    fun adjustRestTimer(deltaSeconds: Int): Result<ActiveRestTimer?> = runCore {
+        core.adjustRestTimer(deltaSeconds, nowEpochMs())
+    }
+
+    fun skipRestTimer(): Result<Unit> = runCore {
+        core.skipRestTimer()
+    }
+
+    fun restRemainingSeconds(endEpochMs: Long, nowEpochMs: Long = System.currentTimeMillis()): UInt =
+        computeRestRemainingSeconds(endEpochMs, nowEpochMs)
 
     private inline fun <T> runCore(block: () -> T): Result<T> = try {
         Result.success(block())

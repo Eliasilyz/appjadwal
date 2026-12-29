@@ -33,6 +33,7 @@ import com.cadence.habits.ui.screens.SettingsScreen
 import com.cadence.habits.ui.screens.StatsScreen
 import com.cadence.habits.ui.screens.TemplatesScreen
 import com.cadence.habits.ui.screens.TodayScreen
+import com.cadence.habits.ui.screens.WorkoutSessionScreen
 
 private data class BottomTab(val route: String, val labelRes: Int, val icon: ImageVector)
 
@@ -86,7 +87,10 @@ fun AppNav(
                 TodayScreen(
                     repository = repository,
                     onAddClick = { navController.navigate("editor") },
-                    onItemClick = { scheduleId -> navController.navigate("detail/$scheduleId") }
+                    onItemClick = { scheduleId -> navController.navigate("detail/$scheduleId") },
+                    onOpenWorkout = { occurrenceId, scheduleId ->
+                        navController.navigate("workout/$occurrenceId/$scheduleId")
+                    }
                 )
             }
             composable("calendar") {
@@ -141,6 +145,22 @@ fun AppNav(
                     scheduleId = scheduleId,
                     onBack = { navController.popBackStack() },
                     onEdit = { navController.navigate("editor/$scheduleId") }
+                )
+            }
+            composable(
+                route = "workout/{occurrenceId}/{scheduleId}",
+                arguments = listOf(
+                    navArgument("occurrenceId") { type = NavType.StringType },
+                    navArgument("scheduleId") { type = NavType.StringType }
+                )
+            ) { entry ->
+                val occurrenceId = entry.arguments?.getString("occurrenceId") ?: return@composable
+                val scheduleId = entry.arguments?.getString("scheduleId") ?: return@composable
+                WorkoutSessionScreen(
+                    repository = repository,
+                    occurrenceId = occurrenceId,
+                    scheduleId = scheduleId,
+                    onBack = { navController.popBackStack() }
                 )
             }
         }

@@ -6,6 +6,7 @@ pub mod schedule_engine;
 pub mod stats_engine;
 pub mod streak_engine;
 pub mod templates;
+pub mod workout_engine;
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -16,9 +17,10 @@ use uuid::Uuid;
 use crate::db::{Database, CURRENT_SCHEMA_VERSION};
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    AppSettings, BackupBundle, ConflictWarning, HeatmapDay, LogEntry, Occurrence, OccurrenceStatus,
-    Schedule, ScheduleException, SchedulePreview, ScheduleStatus, StatsSummary, StreakInfo,
-    TemplateInfo, TodayItem, UpcomingAlarm,
+    ActiveRestTimer, AppSettings, BackupBundle, ConflictWarning, HeatmapDay, LogEntry, Occurrence,
+    OccurrenceStatus, RecordWorkoutSetResult, Schedule, ScheduleException, SchedulePreview,
+    ScheduleStatus, StatsSummary, StreakInfo, TemplateInfo, TodayItem, UpcomingAlarm,
+    WorkoutExercise, WorkoutSessionState, WorkoutSetLog,
 };
 use crate::schedule_engine::{
     detect_conflicts, format_rule_summary, generate_occurrences_in_range, parse_date,
@@ -37,6 +39,12 @@ pub fn core_version() -> String {
 #[uniffi::export]
 pub fn health_check() -> String {
     format!("Cadence core v{} ready (offline-first)", core_version())
+}
+
+/// Pure helper computing remaining seconds from an absolute end timestamp.
+#[uniffi::export]
+pub fn compute_rest_remaining_seconds(end_epoch_ms: i64, now_epoch_ms: i64) -> u32 {
+    workout_engine::compute_rest_remaining_seconds(end_epoch_ms, now_epoch_ms)
 }
 
 /// Preview any schedule rule without saving it to the database.
@@ -523,6 +531,8 @@ impl CadenceCore {
             occurrences: db.list_all_occurrences()?,
             logs: db.list_all_logs()?,
             exceptions: db.list_exceptions()?,
+            workout_exercises: db.list_all_workout_exercises()?,
+            workout_set_logs: db.list_all_workout_set_logs()?,
         };
         export::bundle_to_json(&bundle)
     }
@@ -544,7 +554,208 @@ impl CadenceCore {
             &bundle.occurrences,
             &bundle.logs,
             &bundle.exceptions,
+            &bundle.workout_exercises,
+            &bundle.workout_set_logs,
         )
+    }
+
+    pub fn save_workout_exercise(
+        &self,
+        mut exercise: WorkoutExercise,
+    ) -> CoreResult<WorkoutExercise> {
+        if exercise.name.trim().is_empty() {
+            return Err(CoreError::InvalidInput {
+                detail: "Exercise name cannot be empty.".to_string(),
+            });
+        }
+        if exercise.target_sets == 0 {
+            return Err(CoreError::InvalidInput {
+                detail: "Target sets must be at least 1.".to_string(),
+            });
+        }
+        if exercise.target_value == 0 {
+            exercise.target_value = exercise.progression_start.max(1);
+        }
+        if exercise.rest_seconds == 0 {
+            exercise.rest_seconds = 60;
+        }
+        if exercise.progression_step == 0 {
+            exercise.progression_step = 1;
+        }
+        if exercise.id.trim().is_empty() {
+            exercise.id = Uuid::new_v4().to_string();
+        }
+        exercise.name = exercise.name.trim().to_string();
+        let db = self.db.lock()?;
+        let _ = db
+            .get_schedule(&exercise.schedule_id)?
+            .ok_or_else(|| CoreError::NotFound {
+                detail: format!("Schedule '{}' not found.", exercise.schedule_id),
+            })?;
+        db.upsert_workout_exercise(&exercise)?;
+        Ok(exercise)
+    }
+
+    pub fn list_workout_exercises(&self, schedule_id: String) -> CoreResult<Vec<WorkoutExercise>> {
+        let db = self.db.lock()?;
+        db.list_workout_exercises_for_schedule(&schedule_id)
+    }
+
+    pub fn delete_workout_exercise(&self, exercise_id: String) -> CoreResult<()> {
+        let db = self.db.lock()?;
+        db.delete_workout_exercise(&exercise_id)
+    }
+
+    pub fn get_workout_session(
+        &self,
+        occurrence_id: String,
+        now_epoch_ms: i64,
+    ) -> CoreResult<WorkoutSessionState> {
+        let db = self.db.lock()?;
+        let occ = db
+            .get_occurrence(&occurrence_id)?
+            .ok_or_else(|| CoreError::NotFound {
+                detail: format!("Occurrence '{occurrence_id}' not found."),
+            })?;
+        self.build_workout_session_locked(&db, &occ.id, &occ.schedule_id, now_epoch_ms)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn record_workout_set(
+        &self,
+        occurrence_id: String,
+        exercise_id: String,
+        set_number: u32,
+        actual_value: u32,
+        target_value: u32,
+        timestamp_utc: String,
+        tz_offset_seconds: i32,
+        now_epoch_ms: i64,
+    ) -> CoreResult<RecordWorkoutSetResult> {
+        if set_number == 0 {
+            return Err(CoreError::InvalidInput {
+                detail: "Set number must be at least 1.".to_string(),
+            });
+        }
+        let _ = parse_timestamp(&timestamp_utc)?;
+
+        let db = self.db.lock()?;
+        let mut occ = db
+            .get_occurrence(&occurrence_id)?
+            .ok_or_else(|| CoreError::NotFound {
+                detail: format!("Occurrence '{occurrence_id}' not found."),
+            })?;
+        let exercises = db.list_workout_exercises_for_schedule(&occ.schedule_id)?;
+        let exercise = exercises
+            .iter()
+            .find(|e| e.id == exercise_id)
+            .cloned()
+            .ok_or_else(|| CoreError::NotFound {
+                detail: format!("Exercise '{exercise_id}' not found."),
+            })?;
+
+        let log = WorkoutSetLog {
+            id: Uuid::new_v4().to_string(),
+            occurrence_id: occ.id.clone(),
+            schedule_id: occ.schedule_id.clone(),
+            exercise_id: exercise.id.clone(),
+            set_number,
+            actual_value,
+            target_value: target_value.max(1),
+            recorded_at_utc: timestamp_utc.clone(),
+        };
+        db.upsert_workout_set_log(&log)?;
+
+        let session_before_timer =
+            self.build_workout_session_locked(&db, &occ.id, &occ.schedule_id, now_epoch_ms)?;
+        let mut session_just_completed = false;
+        let mut streak = None;
+        let mut rest_timer = None;
+
+        if session_before_timer.is_complete {
+            // Last set completed: clear any running rest timer and mark schedule occurrence complete.
+            db.clear_active_rest_timer()?;
+            if occ.status != OccurrenceStatus::Completed {
+                occ.status = OccurrenceStatus::Completed;
+                occ.completed_at_utc = Some(timestamp_utc.clone());
+                if occ.note.trim().is_empty() {
+                    occ.note = "Workout session completed".to_string();
+                }
+                db.upsert_occurrence(&occ)?;
+
+                let entry = LogEntry {
+                    id: Uuid::new_v4().to_string(),
+                    schedule_id: occ.schedule_id.clone(),
+                    occurrence_id: Some(occ.id.clone()),
+                    timestamp_utc,
+                    tz_offset_seconds,
+                    status: OccurrenceStatus::Completed,
+                    value: Some(f64::from(session_before_timer.recorded_sets)),
+                    note: "Workout session completed".to_string(),
+                };
+                db.insert_log(&entry)?;
+                session_just_completed = true;
+            }
+            let schedule =
+                db.get_schedule(&occ.schedule_id)?
+                    .ok_or_else(|| CoreError::NotFound {
+                        detail: format!("Schedule '{}' not found.", occ.schedule_id),
+                    })?;
+            let all_occs = db.list_occurrences_for_schedule(&schedule.id)?;
+            streak = Some(streak_engine::compute_streak(&schedule, &all_occs));
+        } else if exercise.rest_seconds > 0 {
+            let end_ms = now_epoch_ms.saturating_add(i64::from(exercise.rest_seconds) * 1000);
+            let timer = ActiveRestTimer {
+                occurrence_id: occ.id.clone(),
+                exercise_id: exercise.id.clone(),
+                exercise_name: exercise.name.clone(),
+                set_number,
+                duration_seconds: exercise.rest_seconds,
+                end_epoch_ms: end_ms,
+            };
+            db.save_active_rest_timer(&timer)?;
+            rest_timer = Some(timer);
+        }
+
+        let session =
+            self.build_workout_session_locked(&db, &occ.id, &occ.schedule_id, now_epoch_ms)?;
+        Ok(RecordWorkoutSetResult {
+            session,
+            session_just_completed,
+            streak,
+            rest_timer,
+        })
+    }
+
+    pub fn get_active_rest_timer(&self, now_epoch_ms: i64) -> CoreResult<Option<ActiveRestTimer>> {
+        let db = self.db.lock()?;
+        self.load_live_rest_timer_locked(&db, now_epoch_ms)
+    }
+
+    pub fn adjust_rest_timer(
+        &self,
+        delta_seconds: i32,
+        now_epoch_ms: i64,
+    ) -> CoreResult<Option<ActiveRestTimer>> {
+        let db = self.db.lock()?;
+        let Some(mut timer) = db.get_active_rest_timer()? else {
+            return Ok(None);
+        };
+        let new_end = timer
+            .end_epoch_ms
+            .saturating_add(i64::from(delta_seconds) * 1000);
+        if new_end <= now_epoch_ms {
+            db.clear_active_rest_timer()?;
+            return Ok(None);
+        }
+        timer.end_epoch_ms = new_end;
+        db.save_active_rest_timer(&timer)?;
+        Ok(Some(timer))
+    }
+
+    pub fn skip_rest_timer(&self) -> CoreResult<()> {
+        let db = self.db.lock()?;
+        db.clear_active_rest_timer()
     }
 
     pub fn export_csv(&self) -> CoreResult<String> {
@@ -621,6 +832,46 @@ impl CadenceCore {
             }
         }
         Ok(())
+    }
+
+    fn load_live_rest_timer_locked(
+        &self,
+        db: &Database,
+        now_epoch_ms: i64,
+    ) -> CoreResult<Option<ActiveRestTimer>> {
+        let Some(timer) = db.get_active_rest_timer()? else {
+            return Ok(None);
+        };
+        if timer.end_epoch_ms <= now_epoch_ms {
+            db.clear_active_rest_timer()?;
+            return Ok(None);
+        }
+        Ok(Some(timer))
+    }
+
+    fn build_workout_session_locked(
+        &self,
+        db: &Database,
+        occurrence_id: &str,
+        schedule_id: &str,
+        now_epoch_ms: i64,
+    ) -> CoreResult<WorkoutSessionState> {
+        let exercises = db.list_workout_exercises_for_schedule(schedule_id)?;
+        let current_logs = db.list_workout_set_logs_for_occurrence(occurrence_id)?;
+        let mut last_logs_by_exercise = HashMap::new();
+        for ex in &exercises {
+            let last = db.list_last_session_logs_for_exercise(&ex.id, occurrence_id)?;
+            last_logs_by_exercise.insert(ex.id.clone(), last);
+        }
+        let active_rest = self.load_live_rest_timer_locked(db, now_epoch_ms)?;
+        Ok(workout_engine::build_session_state(
+            occurrence_id,
+            schedule_id,
+            &exercises,
+            &current_logs,
+            &last_logs_by_exercise,
+            active_rest,
+        ))
     }
 }
 
@@ -1093,5 +1344,372 @@ mod tests {
         assert!(!alarms.is_empty());
         // First water alarm must be at 08:00 UTC (never during 22:00-07:00)
         assert!(alarms[0].trigger_at_utc.contains("T08:00:00Z"));
+    }
+
+    #[test]
+    fn workout_progression_respects_all_sets_and_max_cap() {
+        use crate::models::{ExerciseMetric, WorkoutExercise, WorkoutSetLog};
+        use crate::workout_engine::{compute_suggested_target, format_last_session_label};
+
+        let ex = WorkoutExercise {
+            id: "ex-pushup".to_string(),
+            schedule_id: "wo-1".to_string(),
+            name: "Push-ups".to_string(),
+            sort_order: 0,
+            metric: ExerciseMetric::Reps,
+            target_sets: 3,
+            target_value: 6,
+            rest_seconds: 60,
+            progression_enabled: true,
+            progression_start: 6,
+            progression_max: 8,
+            progression_step: 1,
+        };
+
+        // No previous session -> start at 6.
+        let (start_target, _) = compute_suggested_target(&ex, &[]);
+        assert_eq!(start_target, 6);
+
+        // One set missed (6, 6, 5) -> stay at 6.
+        let missed = vec![
+            WorkoutSetLog {
+                id: "1".into(),
+                occurrence_id: "o1".into(),
+                schedule_id: "wo-1".into(),
+                exercise_id: "ex-pushup".into(),
+                set_number: 1,
+                actual_value: 6,
+                target_value: 6,
+                recorded_at_utc: "2026-01-01T06:00:00Z".into(),
+            },
+            WorkoutSetLog {
+                id: "2".into(),
+                occurrence_id: "o1".into(),
+                schedule_id: "wo-1".into(),
+                exercise_id: "ex-pushup".into(),
+                set_number: 2,
+                actual_value: 6,
+                target_value: 6,
+                recorded_at_utc: "2026-01-01T06:02:00Z".into(),
+            },
+            WorkoutSetLog {
+                id: "3".into(),
+                occurrence_id: "o1".into(),
+                schedule_id: "wo-1".into(),
+                exercise_id: "ex-pushup".into(),
+                set_number: 3,
+                actual_value: 5,
+                target_value: 6,
+                recorded_at_utc: "2026-01-01T06:04:00Z".into(),
+            },
+        ];
+        let (stay, _) = compute_suggested_target(&ex, &missed);
+        assert_eq!(stay, 6);
+
+        // All sets hit at 6 -> suggest 7.
+        let all_hit_6: Vec<WorkoutSetLog> = (1..=3)
+            .map(|set_num| WorkoutSetLog {
+                id: format!("h{set_num}"),
+                occurrence_id: "o2".into(),
+                schedule_id: "wo-1".into(),
+                exercise_id: "ex-pushup".into(),
+                set_number: set_num,
+                actual_value: 6,
+                target_value: 6,
+                recorded_at_utc: "2026-01-03T06:00:00Z".into(),
+            })
+            .collect();
+        let (next_7, _) = compute_suggested_target(&ex, &all_hit_6);
+        assert_eq!(next_7, 7);
+
+        // All sets hit at max 8 -> stay capped at 8.
+        let all_hit_8: Vec<WorkoutSetLog> = (1..=3)
+            .map(|set_num| WorkoutSetLog {
+                id: format!("m{set_num}"),
+                occurrence_id: "o3".into(),
+                schedule_id: "wo-1".into(),
+                exercise_id: "ex-pushup".into(),
+                set_number: set_num,
+                actual_value: 9,
+                target_value: 8,
+                recorded_at_utc: "2026-01-05T06:00:00Z".into(),
+            })
+            .collect();
+        let (capped, _) = compute_suggested_target(&ex, &all_hit_8);
+        assert_eq!(capped, 8);
+
+        assert_eq!(
+            format_last_session_label(ExerciseMetric::Reps, 6),
+            "Last: 6 reps"
+        );
+        assert_eq!(
+            format_last_session_label(ExerciseMetric::Reps, 1),
+            "Last: 1 rep"
+        );
+        assert_eq!(
+            format_last_session_label(ExerciseMetric::HoldSeconds, 5),
+            "Last: 5s hold"
+        );
+    }
+
+    #[test]
+    fn workout_last_session_completion_streak_and_rest_timer() {
+        use crate::models::{ExerciseMetric, WorkoutExercise};
+
+        let core = CadenceCore::open_in_memory().expect("db");
+        let workout = Schedule {
+            id: "wo-prog".to_string(),
+            name: "Bodyweight Strength".to_string(),
+            description: String::new(),
+            category: "Fitness".to_string(),
+            icon: "fitness_center".to_string(),
+            color_hex: "#10B981".to_string(),
+            target: TargetSpec::YesNo,
+            rule: RecurrenceRule {
+                pattern: RecurrencePattern::EveryNDays {
+                    interval_days: 2,
+                    at_time: TimeOfDay { hour: 7, minute: 0 },
+                },
+                timezone: "UTC".to_string(),
+                relative_to_last_completion: false,
+                grace_period_minutes: 60,
+                daily_success_threshold_pct: 80,
+                window_duration_minutes: 60,
+                time_mode: crate::models::TimeMode::ByTime,
+            },
+            reminders: Vec::new(),
+            start_date: "2026-01-01".to_string(),
+            end_date: None,
+            end_after_count: None,
+            priority: Priority::High,
+            status: ScheduleStatus::Active,
+            chain_next_schedule_id: None,
+            rule_version: 1,
+            created_at_utc: String::new(),
+            updated_at_utc: String::new(),
+        };
+        core.create_schedule(workout, "2026-01-01T00:00:00Z".to_string())
+            .expect("create workout");
+
+        let pushup = core
+            .save_workout_exercise(WorkoutExercise {
+                id: "ex-1".to_string(),
+                schedule_id: "wo-prog".to_string(),
+                name: "Push-up".to_string(),
+                sort_order: 0,
+                metric: ExerciseMetric::Reps,
+                target_sets: 2,
+                target_value: 6,
+                rest_seconds: 60,
+                progression_enabled: true,
+                progression_start: 6,
+                progression_max: 12,
+                progression_step: 1,
+            })
+            .expect("save pushup");
+
+        let day1 = core
+            .get_today_items("2026-01-01".to_string(), "2026-01-01T06:00:00Z".to_string())
+            .expect("day1");
+        let occ1 = day1[0].occurrence.id.clone();
+
+        let base_ms: i64 = 1_767_247_200_000;
+        // Record set 1 of 2 -> should start 60s rest timer and NOT complete session yet.
+        let r1 = core
+            .record_workout_set(
+                occ1.clone(),
+                pushup.id.clone(),
+                1,
+                6,
+                6,
+                "2026-01-01T06:00:00Z".to_string(),
+                0,
+                base_ms,
+            )
+            .expect("set 1");
+        assert!(!r1.session_just_completed);
+        let timer = r1.rest_timer.expect("rest timer started");
+        assert_eq!(timer.end_epoch_ms, base_ms + 60_000);
+        assert_eq!(
+            compute_rest_remaining_seconds(timer.end_epoch_ms, base_ms + 15_500),
+            45
+        );
+
+        // Adjust +15s then -15s.
+        let plus15 = core
+            .adjust_rest_timer(15, base_ms)
+            .expect("adjust +15")
+            .expect("still active");
+        assert_eq!(plus15.end_epoch_ms, base_ms + 75_000);
+        let minus15 = core
+            .adjust_rest_timer(-15, base_ms)
+            .expect("adjust -15")
+            .expect("still active");
+        assert_eq!(minus15.end_epoch_ms, base_ms + 60_000);
+
+        // Skip clears active rest timer.
+        core.skip_rest_timer().expect("skip");
+        assert!(core
+            .get_active_rest_timer(base_ms)
+            .expect("get timer")
+            .is_none());
+
+        // Record final set (set 2 of 2) -> completes session, marks occurrence Completed, updates streak, NO rest timer.
+        let r2 = core
+            .record_workout_set(
+                occ1,
+                pushup.id.clone(),
+                2,
+                6,
+                6,
+                "2026-01-01T06:02:00Z".to_string(),
+                0,
+                base_ms + 120_000,
+            )
+            .expect("set 2");
+        assert!(r2.session_just_completed);
+        assert!(r2.rest_timer.is_none());
+        assert_eq!(r2.streak.expect("streak").current_streak, 1);
+
+        let day1_after = core
+            .get_today_items("2026-01-01".to_string(), "2026-01-01T06:02:00Z".to_string())
+            .expect("day1 after");
+        assert_eq!(day1_after[0].occurrence.status, OccurrenceStatus::Completed);
+
+        // Next session (2026-01-03) shows "Last: 6 reps" and suggests 7 reps!
+        let day3 = core
+            .get_today_items("2026-01-03".to_string(), "2026-01-03T06:00:00Z".to_string())
+            .expect("day3");
+        let occ2 = day3[0].occurrence.id.clone();
+        let s2 = core
+            .get_workout_session(occ2, base_ms + 2 * 86_400_000)
+            .expect("session 2");
+        let ex_state = &s2.exercises[0];
+        assert_eq!(ex_state.suggested_target, 7);
+        assert_eq!(
+            ex_state.sets[0].last_session_label.as_deref(),
+            Some("Last: 6 reps")
+        );
+        assert_eq!(
+            ex_state.sets[1].last_session_label.as_deref(),
+            Some("Last: 6 reps")
+        );
+    }
+
+    #[test]
+    fn db_migration_v2_to_v3_preserves_existing_data() {
+        let tmp = tempfile::NamedTempFile::new().expect("temp db");
+        let path = tmp.path().to_str().expect("path").to_string();
+
+        // Simulate an existing v2 database with a schedule and completed occurrence.
+        {
+            let conn = rusqlite::Connection::open(&path).expect("open raw");
+            conn.execute_batch(
+                "CREATE TABLE schema_meta (key TEXT PRIMARY KEY NOT NULL, value TEXT NOT NULL);
+                 CREATE TABLE schedules (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    name TEXT NOT NULL,
+                    description TEXT NOT NULL DEFAULT '',
+                    category TEXT NOT NULL DEFAULT 'General',
+                    icon TEXT NOT NULL DEFAULT 'check_circle',
+                    color_hex TEXT NOT NULL DEFAULT '#4F46E5',
+                    target_json TEXT NOT NULL,
+                    rule_json TEXT NOT NULL,
+                    reminders_json TEXT NOT NULL DEFAULT '[]',
+                    start_date TEXT NOT NULL,
+                    end_date TEXT,
+                    end_after_count INTEGER,
+                    priority TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    chain_next_schedule_id TEXT,
+                    rule_version INTEGER NOT NULL DEFAULT 1,
+                    created_at_utc TEXT NOT NULL,
+                    updated_at_utc TEXT NOT NULL
+                 );
+                 CREATE TABLE occurrences (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    schedule_id TEXT NOT NULL,
+                    rule_version INTEGER NOT NULL,
+                    start_utc TEXT NOT NULL,
+                    end_utc TEXT NOT NULL,
+                    logical_date TEXT NOT NULL,
+                    status TEXT NOT NULL,
+                    recorded_value REAL,
+                    note TEXT NOT NULL DEFAULT '',
+                    rescheduled_from_utc TEXT,
+                    is_skipped_reason TEXT,
+                    completed_at_utc TEXT
+                 );
+                 CREATE TABLE logs (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    schedule_id TEXT NOT NULL,
+                    occurrence_id TEXT,
+                    timestamp_utc TEXT NOT NULL,
+                    tz_offset_seconds INTEGER NOT NULL,
+                    status TEXT NOT NULL,
+                    value REAL,
+                    note TEXT NOT NULL DEFAULT ''
+                 );
+                 CREATE TABLE exceptions (
+                    id TEXT PRIMARY KEY NOT NULL,
+                    schedule_id TEXT,
+                    date TEXT NOT NULL,
+                    reason TEXT NOT NULL DEFAULT '',
+                    is_vacation INTEGER NOT NULL DEFAULT 0
+                 );
+                 CREATE TABLE settings (
+                    id INTEGER PRIMARY KEY CHECK (id = 1),
+                    json_value TEXT NOT NULL
+                 );
+                 INSERT INTO schema_meta VALUES ('schema_version', '2');
+                 INSERT INTO schedules VALUES (
+                    'legacy-wo', 'Legacy Workout', 'Old notes', 'Fitness', 'fitness_center',
+                    '#10B981', '\"YesNo\"',
+                    '{\"pattern\":{\"EveryNDays\":{\"interval_days\":2,\"at_time\":{\"hour\":6,\"minute\":0}}},\"timezone\":\"UTC\",\"relative_to_last_completion\":false,\"grace_period_minutes\":60,\"daily_success_threshold_pct\":80,\"window_duration_minutes\":60,\"time_mode\":\"ByTime\"}',
+                    '[]', '2026-01-01', NULL, NULL, '\"High\"', '\"Active\"', NULL, 1,
+                    '2026-01-01T00:00:00Z', '2026-01-01T00:00:00Z'
+                 );
+                 INSERT INTO occurrences VALUES (
+                    'legacy-occ', 'legacy-wo', 1, '2026-01-01T00:00:00Z', '2026-01-01T06:00:00Z',
+                    '2026-01-01', '\"Completed\"', NULL, 'Great session', NULL, NULL, '2026-01-01T05:30:00Z'
+                 );",
+            )
+            .expect("seed v2 db");
+        }
+
+        // Open with CadenceCore to trigger migration v2 -> v3.
+        let core = CadenceCore::open(path.clone()).expect("open migrated");
+        let schedules = core.list_schedules(true).expect("list schedules");
+        assert_eq!(schedules.len(), 1);
+        assert_eq!(schedules[0].name, "Legacy Workout");
+        let streak = core
+            .get_streak("legacy-wo".to_string())
+            .expect("legacy streak");
+        assert_eq!(streak.total_completed, 1);
+
+        // New workout tables work immediately after migration.
+        let saved = core
+            .save_workout_exercise(crate::models::WorkoutExercise {
+                id: "mig-ex".to_string(),
+                schedule_id: "legacy-wo".to_string(),
+                name: "Plank".to_string(),
+                sort_order: 0,
+                metric: crate::models::ExerciseMetric::HoldSeconds,
+                target_sets: 3,
+                target_value: 30,
+                rest_seconds: 60,
+                progression_enabled: false,
+                progression_start: 30,
+                progression_max: 60,
+                progression_step: 5,
+            })
+            .expect("save exercise on migrated db");
+        assert_eq!(saved.name, "Plank");
+        assert_eq!(
+            core.list_workout_exercises("legacy-wo".to_string())
+                .expect("list ex")
+                .len(),
+            1
+        );
     }
 }

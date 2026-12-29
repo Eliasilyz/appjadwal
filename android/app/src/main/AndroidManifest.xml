@@ -39,6 +39,11 @@
             android:name=".alarms.AlarmReceiver"
             android:exported="false" />
 
+        <!-- Fires when a workout rest timer ends (works with screen off / background) -->
+        <receiver
+            android:name=".alarms.RestTimerReceiver"
+            android:exported="false" />
+
         <!-- Handles Done / Snooze / Skip / Start Timer actions directly from notification -->
         <receiver
             android:name=".alarms.NotificationActionReceiver"

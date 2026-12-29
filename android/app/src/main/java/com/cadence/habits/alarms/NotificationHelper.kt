@@ -14,6 +14,7 @@ object NotificationHelper {
     const val CHANNEL_PREFIX = "cadence_cat_"
     const val CHANNEL_DEFAULT = "cadence_cat_general"
     const val CHANNEL_SUMMARY = "cadence_summary"
+    const val CHANNEL_REST_TIMER = "cadence_rest_timer"
 
     const val ACTION_DONE = "com.cadence.habits.ACTION_DONE"
     const val ACTION_SKIP = "com.cadence.habits.ACTION_SKIP"
@@ -28,6 +29,10 @@ object NotificationHelper {
     const val EXTRA_SNOOZE_MINUTES = "snooze_minutes"
     const val EXTRA_FULL_SCREEN = "full_screen"
     const val EXTRA_STREAK_RISK = "streak_risk"
+    const val EXTRA_EXERCISE_NAME = "exercise_name"
+    const val EXTRA_SET_NUMBER = "set_number"
+
+    const val REST_FINISHED_NOTIFICATION_ID = 99002
 
     fun createChannels(context: Context) {
         val manager = context.getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
@@ -49,8 +54,19 @@ object NotificationHelper {
             description = context.getString(R.string.notif_channel_summary_desc)
         }
 
+        val restChannel = NotificationChannel(
+            CHANNEL_REST_TIMER,
+            context.getString(R.string.notif_channel_rest_name),
+            NotificationManager.IMPORTANCE_HIGH
+        ).apply {
+            description = context.getString(R.string.notif_channel_rest_desc)
+            enableVibration(true)
+            vibrationPattern = longArrayOf(0, 300, 150, 300)
+        }
+
         manager.createNotificationChannel(defaultChannel)
         manager.createNotificationChannel(summaryChannel)
+        manager.createNotificationChannel(restChannel)
     }
 
     fun ensureCategoryChannel(context: Context, category: String): String {
@@ -122,6 +138,47 @@ object NotificationHelper {
 
         runCatching {
             NotificationManagerCompat.from(context).notify(notifId, builder.build())
+        }
+    }
+
+    fun showRestFinishedNotification(
+        context: Context,
+        exerciseName: String,
+        setNumber: Int,
+        scheduleId: String?,
+        occurrenceId: String?
+    ) {
+        val openIntent = Intent(context, MainActivity::class.java).apply {
+            flags = Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP
+            scheduleId?.let { putExtra(EXTRA_SCHEDULE_ID, it) }
+            occurrenceId?.let { putExtra(EXTRA_OCCURRENCE_ID, it) }
+        }
+        val openPending = PendingIntent.getActivity(
+            context,
+            REST_FINISHED_NOTIFICATION_ID,
+            openIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val body = if (setNumber > 0) {
+            context.getString(R.string.notif_rest_finished_body_set, exerciseName, setNumber)
+        } else {
+            context.getString(R.string.notif_rest_finished_body, exerciseName)
+        }
+
+        val builder = NotificationCompat.Builder(context, CHANNEL_REST_TIMER)
+            .setSmallIcon(android.R.drawable.ic_lock_idle_alarm)
+            .setContentTitle(context.getString(R.string.notif_rest_finished_title))
+            .setContentText(body)
+            .setPriority(NotificationCompat.PRIORITY_HIGH)
+            .setCategory(NotificationCompat.CATEGORY_ALARM)
+            .setDefaults(NotificationCompat.DEFAULT_SOUND or NotificationCompat.DEFAULT_VIBRATE)
+            .setVibrate(longArrayOf(0, 300, 150, 300))
+            .setAutoCancel(true)
+            .setContentIntent(openPending)
+
+        runCatching {
+            NotificationManagerCompat.from(context).notify(REST_FINISHED_NOTIFICATION_ID, builder.build())
         }
     }
 

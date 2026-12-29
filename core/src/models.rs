@@ -491,6 +491,86 @@ pub struct TemplateInfo {
     pub schedule: Schedule,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, uniffi::Enum)]
+pub enum ExerciseMetric {
+    Reps,
+    HoldSeconds,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct WorkoutExercise {
+    pub id: String,
+    pub schedule_id: String,
+    pub name: String,
+    pub sort_order: u32,
+    pub metric: ExerciseMetric,
+    pub target_sets: u32,
+    pub target_value: u32,
+    pub rest_seconds: u32,
+    pub progression_enabled: bool,
+    pub progression_start: u32,
+    pub progression_max: u32,
+    pub progression_step: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct WorkoutSetLog {
+    pub id: String,
+    pub occurrence_id: String,
+    pub schedule_id: String,
+    pub exercise_id: String,
+    pub set_number: u32,
+    pub actual_value: u32,
+    pub target_value: u32,
+    pub recorded_at_utc: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct WorkoutSetState {
+    pub set_number: u32,
+    pub target_value: u32,
+    pub actual_value: Option<u32>,
+    pub last_session_value: Option<u32>,
+    pub last_session_label: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct WorkoutExerciseState {
+    pub exercise: WorkoutExercise,
+    pub suggested_target: u32,
+    pub progression_reason: String,
+    pub sets: Vec<WorkoutSetState>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct ActiveRestTimer {
+    pub occurrence_id: String,
+    pub exercise_id: String,
+    pub exercise_name: String,
+    pub set_number: u32,
+    pub duration_seconds: u32,
+    pub end_epoch_ms: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct WorkoutSessionState {
+    pub occurrence_id: String,
+    pub schedule_id: String,
+    pub exercises: Vec<WorkoutExerciseState>,
+    pub total_sets: u32,
+    pub recorded_sets: u32,
+    pub is_complete: bool,
+    pub active_rest: Option<ActiveRestTimer>,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
+pub struct RecordWorkoutSetResult {
+    pub session: WorkoutSessionState,
+    pub session_just_completed: bool,
+    pub streak: Option<StreakInfo>,
+    pub rest_timer: Option<ActiveRestTimer>,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct BackupBundle {
     pub schema_version: u32,
@@ -500,4 +580,8 @@ pub struct BackupBundle {
     pub occurrences: Vec<Occurrence>,
     pub logs: Vec<LogEntry>,
     pub exceptions: Vec<ScheduleException>,
+    #[serde(default)]
+    pub workout_exercises: Vec<WorkoutExercise>,
+    #[serde(default)]
+    pub workout_set_logs: Vec<WorkoutSetLog>,
 }

@@ -157,10 +157,52 @@
     <string name="notif_channel_default_desc">Alerts for scheduled habits and routines.</string>
     <string name="notif_channel_summary_name">Daily Summaries</string>
     <string name="notif_channel_summary_desc">Morning and evening habit digests.</string>
+    <string name="notif_channel_rest_name">Rest Timer</string>
+    <string name="notif_channel_rest_desc">Alerts when a workout rest timer ends.</string>
+    <string name="notif_rest_finished_title">Rest Complete</string>
+    <string name="notif_rest_finished_body">Time for your next set of %1$s.</string>
+    <string name="notif_rest_finished_body_set">Done resting after %1$s set %2$d. Ready for the next set!</string>
     <string name="notif_streak_at_risk">Streak at risk! Complete now to keep your streak alive.</string>
     <string name="notif_reminder_body">Scheduled now. Mark done, snooze, or skip.</string>
     <string name="notif_test_title">Cadence Test Reminder</string>
     <string name="notif_test_body">Notifications are working properly on this device.</string>
+
+    <!-- Workout & Exercises -->
+    <string name="workout_title">Workout Session</string>
+    <string name="workout_open_session">Start Workout</string>
+    <string name="workout_exercises_title">Exercises</string>
+    <string name="workout_add_exercise">Add Exercise</string>
+    <string name="workout_no_exercises">No exercises added yet. Add movements in Schedule Details to log sets and rest timers.</string>
+    <string name="workout_exercise_name">Exercise Name</string>
+    <string name="workout_exercise_name_hint">e.g., Push-ups</string>
+    <string name="workout_metric_reps">Reps</string>
+    <string name="workout_metric_hold">Hold (s)</string>
+    <string name="workout_target_sets">Sets</string>
+    <string name="workout_target_value_reps">Target Reps</string>
+    <string name="workout_target_value_hold">Target Seconds</string>
+    <string name="workout_rest_seconds">Rest (seconds)</string>
+    <string name="workout_progression_enable">Auto-suggest target progression</string>
+    <string name="workout_progression_start">Start</string>
+    <string name="workout_progression_max">Max</string>
+    <string name="workout_progression_step">Step</string>
+    <string name="workout_suggested_target">Suggested target: %1$d %2$s</string>
+    <string name="workout_override_target">Target</string>
+    <string name="workout_set_label">Set %1$d</string>
+    <string name="workout_set_log">Log</string>
+    <string name="workout_set_update">Update</string>
+    <string name="workout_sets_progress">%1$d / %2$d sets recorded</string>
+    <string name="workout_session_completed">Workout complete! Schedule and streak updated.</string>
+    <string name="workout_delete_exercise">Remove exercise</string>
+    <string name="workout_summary_reps">%1$d sets × %2$d reps • %3$ds rest</string>
+    <string name="workout_summary_hold">%1$d sets × %2$ds hold • %3$ds rest</string>
+    <string name="workout_progression_badge">Progression: %1$d → %2$d (+%3$d)</string>
+
+    <!-- Rest Timer -->
+    <string name="rest_timer_title">Rest Timer</string>
+    <string name="rest_timer_after_set">After %1$s · Set %2$d</string>
+    <string name="rest_timer_minus_15">-15s</string>
+    <string name="rest_timer_plus_15">+15s</string>
+    <string name="rest_timer_skip">Skip</string>
 
     <!-- Timer -->
     <string name="timer_title">Focus Timer</string>
