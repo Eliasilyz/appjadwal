@@ -571,6 +571,17 @@ pub struct RecordWorkoutSetResult {
     pub rest_timer: Option<ActiveRestTimer>,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, uniffi::Record)]
+pub struct BackupPreview {
+    pub schema_version: u32,
+    pub exported_at_utc: String,
+    pub schedule_count: u32,
+    pub occurrence_count: u32,
+    pub log_count: u32,
+    pub workout_exercise_count: u32,
+    pub workout_set_log_count: u32,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, uniffi::Record)]
 pub struct BackupBundle {
     pub schema_version: u32,

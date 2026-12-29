@@ -137,6 +137,14 @@
     <string name="settings_data_section">Backup &amp; Export</string>
     <string name="settings_diagnostics_item">Notification Diagnostics</string>
     <string name="settings_core_status">Engine status</string>
+    <string name="import_confirm_title">Replace existing data?</string>
+    <string name="import_confirm_body">This backup contains %1$d schedules, %2$d occurrences, %3$d logs, %4$d exercises, and %5$d workout set logs. Importing will overwrite all current data and reschedule reminders.</string>
+    <string name="import_confirm_action">Import &amp; Replace</string>
+    <string name="import_success">Backup imported. %1$d upcoming reminders rescheduled.</string>
+    <string name="import_error_read">Could not read the selected file.</string>
+    <string name="import_error_invalid">Invalid or corrupted backup file: %1$s</string>
+    <string name="export_success">Backup saved as %1$s (%2$s)</string>
+    <string name="export_error_write">Could not save backup file: %1$s</string>
 
     <!-- Diagnostics -->
     <string name="diagnostics_title">Diagnostics</string>

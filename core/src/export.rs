@@ -1,5 +1,8 @@
-use crate::error::CoreResult;
-use crate::models::{BackupBundle, LogEntry, Occurrence, Schedule};
+use std::collections::HashSet;
+
+use crate::error::{CoreError, CoreResult};
+use crate::models::{BackupBundle, BackupPreview, LogEntry, Occurrence, Schedule};
+use crate::schedule_engine::{parse_date, validate_rule};
 
 fn csv_escape(field: &str) -> String {
     if field.contains(',') || field.contains('"') || field.contains('\n') || field.contains('\r') {
@@ -15,6 +18,121 @@ pub fn bundle_to_json(bundle: &BackupBundle) -> CoreResult<String> {
 
 pub fn json_to_bundle(json: &str) -> CoreResult<BackupBundle> {
     Ok(serde_json::from_str(json)?)
+}
+
+pub fn validate_backup_bundle(
+    bundle: &BackupBundle,
+    max_schema_version: u32,
+) -> CoreResult<BackupPreview> {
+    if bundle.schema_version == 0 || bundle.schema_version > max_schema_version {
+        return Err(CoreError::InvalidInput {
+            detail: format!(
+                "Unsupported backup schema v{} (supported: 1..={max_schema_version}).",
+                bundle.schema_version
+            ),
+        });
+    }
+    if bundle.settings.day_start_hour > 12 {
+        return Err(CoreError::InvalidInput {
+            detail: "Invalid backup settings: day start hour must be between 0 and 12.".to_string(),
+        });
+    }
+
+    let mut schedule_ids = HashSet::with_capacity(bundle.schedules.len());
+    for s in &bundle.schedules {
+        if s.id.trim().is_empty() {
+            return Err(CoreError::InvalidInput {
+                detail: "Invalid backup: schedule ID cannot be empty.".to_string(),
+            });
+        }
+        if s.name.trim().is_empty() {
+            return Err(CoreError::InvalidInput {
+                detail: format!("Invalid backup: schedule '{}' has an empty name.", s.id),
+            });
+        }
+        if !schedule_ids.insert(s.id.as_str()) {
+            return Err(CoreError::InvalidInput {
+                detail: format!("Invalid backup: duplicate schedule ID '{}'.", s.id),
+            });
+        }
+        validate_rule(&s.rule)?;
+        let _ = parse_date(&s.start_date)?;
+    }
+
+    let mut occurrence_ids = HashSet::with_capacity(bundle.occurrences.len());
+    for o in &bundle.occurrences {
+        if o.id.trim().is_empty() {
+            return Err(CoreError::InvalidInput {
+                detail: "Invalid backup: occurrence ID cannot be empty.".to_string(),
+            });
+        }
+        if !schedule_ids.contains(o.schedule_id.as_str()) {
+            return Err(CoreError::InvalidInput {
+                detail: format!(
+                    "Invalid backup: occurrence '{}' references unknown schedule '{}'.",
+                    o.id, o.schedule_id
+                ),
+            });
+        }
+        if !occurrence_ids.insert(o.id.as_str()) {
+            return Err(CoreError::InvalidInput {
+                detail: format!("Invalid backup: duplicate occurrence ID '{}'.", o.id),
+            });
+        }
+    }
+
+    for l in &bundle.logs {
+        if !schedule_ids.contains(l.schedule_id.as_str()) {
+            return Err(CoreError::InvalidInput {
+                detail: format!(
+                    "Invalid backup: log '{}' references unknown schedule '{}'.",
+                    l.id, l.schedule_id
+                ),
+            });
+        }
+    }
+
+    let mut exercise_ids = HashSet::with_capacity(bundle.workout_exercises.len());
+    for we in &bundle.workout_exercises {
+        if we.id.trim().is_empty() {
+            return Err(CoreError::InvalidInput {
+                detail: "Invalid backup: workout exercise ID cannot be empty.".to_string(),
+            });
+        }
+        if !schedule_ids.contains(we.schedule_id.as_str()) {
+            return Err(CoreError::InvalidInput {
+                detail: format!(
+                    "Invalid backup: exercise '{}' references unknown schedule '{}'.",
+                    we.id, we.schedule_id
+                ),
+            });
+        }
+        exercise_ids.insert(we.id.as_str());
+    }
+
+    for wl in &bundle.workout_set_logs {
+        if !schedule_ids.contains(wl.schedule_id.as_str())
+            || !occurrence_ids.contains(wl.occurrence_id.as_str())
+            || !exercise_ids.contains(wl.exercise_id.as_str())
+        {
+            return Err(CoreError::InvalidInput {
+                detail: format!(
+                    "Invalid backup: workout set log '{}' has broken references.",
+                    wl.id
+                ),
+            });
+        }
+    }
+
+    Ok(BackupPreview {
+        schema_version: bundle.schema_version,
+        exported_at_utc: bundle.exported_at_utc.clone(),
+        schedule_count: u32::try_from(bundle.schedules.len()).unwrap_or(u32::MAX),
+        occurrence_count: u32::try_from(bundle.occurrences.len()).unwrap_or(u32::MAX),
+        log_count: u32::try_from(bundle.logs.len()).unwrap_or(u32::MAX),
+        workout_exercise_count: u32::try_from(bundle.workout_exercises.len()).unwrap_or(u32::MAX),
+        workout_set_log_count: u32::try_from(bundle.workout_set_logs.len()).unwrap_or(u32::MAX),
+    })
 }
 
 pub fn logs_to_csv(

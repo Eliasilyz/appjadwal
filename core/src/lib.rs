@@ -17,10 +17,10 @@ use uuid::Uuid;
 use crate::db::{Database, CURRENT_SCHEMA_VERSION};
 use crate::error::{CoreError, CoreResult};
 use crate::models::{
-    ActiveRestTimer, AppSettings, BackupBundle, ConflictWarning, HeatmapDay, LogEntry, Occurrence,
-    OccurrenceStatus, RecordWorkoutSetResult, Schedule, ScheduleException, SchedulePreview,
-    ScheduleStatus, StatsSummary, StreakInfo, TemplateInfo, TodayItem, UpcomingAlarm,
-    WorkoutExercise, WorkoutSessionState, WorkoutSetLog,
+    ActiveRestTimer, AppSettings, BackupBundle, BackupPreview, ConflictWarning, HeatmapDay,
+    LogEntry, Occurrence, OccurrenceStatus, RecordWorkoutSetResult, Schedule, ScheduleException,
+    SchedulePreview, ScheduleStatus, StatsSummary, StreakInfo, TemplateInfo, TodayItem,
+    UpcomingAlarm, WorkoutExercise, WorkoutSessionState, WorkoutSetLog,
 };
 use crate::schedule_engine::{
     detect_conflicts, format_rule_summary, generate_occurrences_in_range, parse_date,
@@ -537,16 +537,14 @@ impl CadenceCore {
         export::bundle_to_json(&bundle)
     }
 
+    pub fn validate_backup_json(&self, json: String) -> CoreResult<BackupPreview> {
+        let bundle = export::json_to_bundle(&json)?;
+        export::validate_backup_bundle(&bundle, CURRENT_SCHEMA_VERSION)
+    }
+
     pub fn import_backup_json(&self, json: String) -> CoreResult<()> {
         let bundle = export::json_to_bundle(&json)?;
-        if bundle.schema_version > CURRENT_SCHEMA_VERSION {
-            return Err(CoreError::InvalidInput {
-                detail: format!(
-                    "Backup schema v{} is newer than supported v{}.",
-                    bundle.schema_version, CURRENT_SCHEMA_VERSION
-                ),
-            });
-        }
+        let _ = export::validate_backup_bundle(&bundle, CURRENT_SCHEMA_VERSION)?;
         let db = self.db.lock()?;
         db.replace_all_from_backup(
             &bundle.settings,
@@ -1710,6 +1708,339 @@ mod tests {
                 .expect("list ex")
                 .len(),
             1
+        );
+    }
+
+    #[test]
+    fn export_import_round_trip_preserves_schedules_logs_workouts_and_streaks() {
+        use crate::models::{ExerciseMetric, WorkoutExercise};
+
+        let src = CadenceCore::open_in_memory().expect("src db");
+        let mut settings = src.get_settings().expect("settings");
+        settings.week_start = crate::models::Weekday::Sunday;
+        settings.theme_mode = "dark".to_string();
+        src.save_settings(settings.clone()).expect("save settings");
+
+        let workout = Schedule {
+            id: "wo-backup".to_string(),
+            name: "Morning Strength".to_string(),
+            description: "Full body".to_string(),
+            category: "Fitness".to_string(),
+            icon: "fitness_center".to_string(),
+            color_hex: "#10B981".to_string(),
+            target: TargetSpec::YesNo,
+            rule: RecurrenceRule {
+                pattern: RecurrencePattern::EveryNDays {
+                    interval_days: 2,
+                    at_time: TimeOfDay { hour: 7, minute: 0 },
+                },
+                timezone: "UTC".to_string(),
+                relative_to_last_completion: false,
+                grace_period_minutes: 60,
+                daily_success_threshold_pct: 80,
+                window_duration_minutes: 60,
+                time_mode: crate::models::TimeMode::ByTime,
+            },
+            reminders: Vec::new(),
+            start_date: "2026-01-01".to_string(),
+            end_date: None,
+            end_after_count: None,
+            priority: Priority::High,
+            status: ScheduleStatus::Active,
+            chain_next_schedule_id: None,
+            rule_version: 1,
+            created_at_utc: String::new(),
+            updated_at_utc: String::new(),
+        };
+        src.create_schedule(workout, "2026-01-01T00:00:00Z".to_string())
+            .expect("create workout");
+        src.save_workout_exercise(WorkoutExercise {
+            id: "ex-b1".to_string(),
+            schedule_id: "wo-backup".to_string(),
+            name: "Push-up".to_string(),
+            sort_order: 0,
+            metric: ExerciseMetric::Reps,
+            target_sets: 2,
+            target_value: 6,
+            rest_seconds: 60,
+            progression_enabled: true,
+            progression_start: 6,
+            progression_max: 12,
+            progression_step: 1,
+        })
+        .expect("save ex");
+
+        let day1 = src
+            .get_today_items("2026-01-01".to_string(), "2026-01-01T06:00:00Z".to_string())
+            .expect("day1");
+        let occ1 = day1[0].occurrence.id.clone();
+        src.record_workout_set(
+            occ1.clone(),
+            "ex-b1".to_string(),
+            1,
+            6,
+            6,
+            "2026-01-01T06:00:00Z".to_string(),
+            0,
+            1_767_247_200_000,
+        )
+        .expect("set 1");
+        src.record_workout_set(
+            occ1.clone(),
+            "ex-b1".to_string(),
+            2,
+            6,
+            6,
+            "2026-01-01T06:02:00Z".to_string(),
+            0,
+            1_767_247_320_000,
+        )
+        .expect("set 2");
+
+        let src_schedules = src.list_schedules(true).expect("src schedules");
+        let src_exercises = src
+            .list_workout_exercises("wo-backup".to_string())
+            .expect("src exercises");
+        let src_streak = src.get_streak("wo-backup".to_string()).expect("src streak");
+        let src_logs = src.db.lock().expect("lock").list_all_logs().expect("logs");
+        let src_csv = src.export_csv().expect("src csv");
+
+        let json = src
+            .export_backup_json("2026-01-02T00:00:00Z".to_string())
+            .expect("export");
+
+        let dst = CadenceCore::open_in_memory().expect("dst db");
+        let preview = dst
+            .validate_backup_json(json.clone())
+            .expect("validate preview");
+        assert_eq!(preview.schedule_count, 1);
+        assert_eq!(preview.log_count, 1);
+        assert_eq!(preview.workout_exercise_count, 1);
+        assert_eq!(preview.workout_set_log_count, 2);
+
+        dst.import_backup_json(json).expect("import");
+
+        assert_eq!(dst.get_settings().expect("dst settings"), settings);
+        assert_eq!(dst.list_schedules(true).expect("dst sched"), src_schedules);
+        assert_eq!(
+            dst.list_workout_exercises("wo-backup".to_string())
+                .expect("dst ex"),
+            src_exercises
+        );
+        assert_eq!(
+            dst.get_streak("wo-backup".to_string()).expect("dst streak"),
+            src_streak
+        );
+        let dst_logs = dst.db.lock().expect("lock").list_all_logs().expect("logs");
+        assert_eq!(dst_logs, src_logs);
+        assert_eq!(dst.export_csv().expect("dst csv"), src_csv);
+    }
+
+    #[test]
+    fn import_corrupted_or_invalid_backup_leaves_existing_data_untouched() {
+        let core = CadenceCore::open_in_memory().expect("db");
+        let existing = Schedule {
+            id: "keep-me".to_string(),
+            name: "Existing Habit".to_string(),
+            description: "Do not lose".to_string(),
+            category: "General".to_string(),
+            icon: "check_circle".to_string(),
+            color_hex: "#4F46E5".to_string(),
+            target: TargetSpec::YesNo,
+            rule: RecurrenceRule {
+                pattern: RecurrencePattern::EveryNDays {
+                    interval_days: 1,
+                    at_time: TimeOfDay { hour: 8, minute: 0 },
+                },
+                timezone: "UTC".to_string(),
+                relative_to_last_completion: false,
+                grace_period_minutes: 60,
+                daily_success_threshold_pct: 80,
+                window_duration_minutes: 60,
+                time_mode: crate::models::TimeMode::ByTime,
+            },
+            reminders: Vec::new(),
+            start_date: "2026-01-01".to_string(),
+            end_date: None,
+            end_after_count: None,
+            priority: Priority::Medium,
+            status: ScheduleStatus::Active,
+            chain_next_schedule_id: None,
+            rule_version: 1,
+            created_at_utc: String::new(),
+            updated_at_utc: String::new(),
+        };
+        core.create_schedule(existing, "2026-01-01T00:00:00Z".to_string())
+            .expect("create");
+        let day1 = core
+            .get_today_items("2026-01-01".to_string(), "2026-01-01T06:00:00Z".to_string())
+            .expect("day1");
+        core.record_occurrence(
+            day1[0].occurrence.id.clone(),
+            OccurrenceStatus::Completed,
+            None,
+            "Kept log".to_string(),
+            "2026-01-01T07:00:00Z".to_string(),
+            0,
+            None,
+        )
+        .expect("complete");
+
+        let before_schedules = core.list_schedules(true).expect("before schedules");
+        let before_streak = core
+            .get_streak("keep-me".to_string())
+            .expect("before streak");
+
+        // 1. Malformed JSON
+        assert!(core.validate_backup_json("{broken".to_string()).is_err());
+        assert!(core.import_backup_json("{broken".to_string()).is_err());
+
+        // 2. Future schema version
+        let future_json = core
+            .export_backup_json("2026-01-01T08:00:00Z".to_string())
+            .expect("export")
+            .replace("\"schema_version\": 3", "\"schema_version\": 99");
+        assert!(core.validate_backup_json(future_json.clone()).is_err());
+        assert!(core.import_backup_json(future_json).is_err());
+
+        // 3. Broken occurrence -> schedule reference
+        let broken_ref = core
+            .export_backup_json("2026-01-01T08:00:00Z".to_string())
+            .expect("export")
+            .replace(
+                "\"schedule_id\": \"keep-me\"",
+                "\"schedule_id\": \"ghost-id\"",
+            );
+        assert!(core.validate_backup_json(broken_ref.clone()).is_err());
+        assert!(core.import_backup_json(broken_ref).is_err());
+
+        // Existing data must be completely untouched.
+        assert_eq!(core.list_schedules(true).expect("after"), before_schedules);
+        assert_eq!(
+            core.get_streak("keep-me".to_string())
+                .expect("after streak"),
+            before_streak
+        );
+    }
+
+    #[test]
+    fn export_import_round_trip_preserves_streak_and_freeze_exactly() {
+        let src = CadenceCore::open_in_memory().expect("src db");
+        let daily = Schedule {
+            id: "freeze-habit".to_string(),
+            name: "Daily Mobility".to_string(),
+            description: "10 min stretch".to_string(),
+            category: "Health".to_string(),
+            icon: "self_improvement".to_string(),
+            color_hex: "#10B981".to_string(),
+            target: TargetSpec::YesNo,
+            rule: RecurrenceRule {
+                pattern: RecurrencePattern::EveryNDays {
+                    interval_days: 1,
+                    at_time: TimeOfDay { hour: 8, minute: 0 },
+                },
+                timezone: "UTC".to_string(),
+                relative_to_last_completion: false,
+                grace_period_minutes: 60,
+                daily_success_threshold_pct: 80,
+                window_duration_minutes: 60,
+                time_mode: crate::models::TimeMode::ByTime,
+            },
+            reminders: Vec::new(),
+            start_date: "2026-01-01".to_string(),
+            end_date: None,
+            end_after_count: None,
+            priority: Priority::High,
+            status: ScheduleStatus::Active,
+            chain_next_schedule_id: None,
+            rule_version: 1,
+            created_at_utc: String::new(),
+            updated_at_utc: String::new(),
+        };
+        src.create_schedule(daily, "2026-01-01T00:00:00Z".to_string())
+            .expect("create");
+
+        // Complete 7 consecutive days (Jan 1..=Jan 7) to earn 1 freeze.
+        for day in 1..=7u32 {
+            let date = format!("2026-01-{day:02}");
+            let ts = format!("{date}T07:00:00Z");
+            let items = src.get_today_items(date, ts.clone()).expect("items");
+            src.record_occurrence(
+                items[0].occurrence.id.clone(),
+                OccurrenceStatus::Completed,
+                None,
+                format!("Day {day} done"),
+                ts,
+                0,
+                None,
+            )
+            .expect("complete day");
+        }
+
+        // Miss Jan 8 -> auto-consumes the earned freeze.
+        let jan8_items = src
+            .get_today_items("2026-01-08".to_string(), "2026-01-09T10:00:00Z".to_string())
+            .expect("jan8");
+        src.record_occurrence(
+            jan8_items[0].occurrence.id.clone(),
+            OccurrenceStatus::Missed,
+            None,
+            "Missed day 8".to_string(),
+            "2026-01-09T10:00:00Z".to_string(),
+            0,
+            None,
+        )
+        .expect("miss jan8");
+
+        // Complete Jan 9 -> streak continues thanks to freeze.
+        let jan9_items = src
+            .get_today_items("2026-01-09".to_string(), "2026-01-09T11:00:00Z".to_string())
+            .expect("jan9");
+        src.record_occurrence(
+            jan9_items[0].occurrence.id.clone(),
+            OccurrenceStatus::Completed,
+            None,
+            "Back on track".to_string(),
+            "2026-01-09T11:00:00Z".to_string(),
+            0,
+            None,
+        )
+        .expect("complete jan9");
+
+        let src_streak = src
+            .get_streak("freeze-habit".to_string())
+            .expect("src streak");
+        assert_eq!(src_streak.freezes_used_total, 1);
+        assert_eq!(
+            src_streak.last_freeze_used_date.as_deref(),
+            Some("2026-01-08")
+        );
+        assert!(src_streak.current_streak >= 8);
+
+        let src_schedules = src.list_schedules(true).expect("src schedules");
+        let src_logs = src.db.lock().expect("lock").list_all_logs().expect("logs");
+
+        let json = src
+            .export_backup_json("2026-01-09T12:00:00Z".to_string())
+            .expect("export");
+
+        let dst = CadenceCore::open_in_memory().expect("dst db");
+        dst.import_backup_json(json).expect("import");
+
+        assert_eq!(dst.list_schedules(true).expect("dst sched"), src_schedules);
+        assert_eq!(
+            dst.db.lock().expect("lock").list_all_logs().expect("logs"),
+            src_logs
+        );
+        let dst_streak = dst
+            .get_streak("freeze-habit".to_string())
+            .expect("dst streak");
+        assert_eq!(dst_streak, src_streak);
+        assert_eq!(dst_streak.freezes_available, src_streak.freezes_available);
+        assert_eq!(dst_streak.freezes_used_total, 1);
+        assert_eq!(
+            dst_streak.last_freeze_used_date.as_deref(),
+            Some("2026-01-08")
         );
     }
 }

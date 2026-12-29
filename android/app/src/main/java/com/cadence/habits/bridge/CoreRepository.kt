@@ -3,6 +3,7 @@ package com.cadence.habits.bridge
 import android.content.Context
 import com.cadence.habits.core.ActiveRestTimer
 import com.cadence.habits.core.AppSettings
+import com.cadence.habits.core.BackupPreview
 import com.cadence.habits.core.CadenceCore
 import com.cadence.habits.core.ConflictWarning
 import com.cadence.habits.core.CoreException
@@ -166,6 +167,10 @@ class CoreRepository(context: Context) {
 
     fun exportBackupJson(): Result<String> = runCore {
         core.exportBackupJson(nowUtcIso())
+    }
+
+    fun validateBackupJson(json: String): Result<BackupPreview> = runCore {
+        core.validateBackupJson(json)
     }
 
     fun importBackupJson(json: String): Result<Unit> = runCore {
